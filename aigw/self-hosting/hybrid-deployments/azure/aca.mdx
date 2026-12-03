@@ -124,17 +124,17 @@ module "portkey_gateway" {
   resource_group_name = "portkey-rg"
 
   # Container Registry Configuration (image imported in step 2)
-  registry_type = "acr"
+  registry_type = "acr"                                             # Set to "dockerhub" if Palo Alto Networks shares a Docker Hub image
   acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
 
-  # To pull from Docker Hub instead, if Palo Alto Networks shares a Docker Hub image:
-  # registry_type       = "dockerhub"
-  # docker_credentials  = {
-  #   key_vault_name  = "portkey-kv"
-  #   key_vault_rg    = "portkey-rg"
-  #   username_secret = "docker-username"
-  #   password_secret = "docker-password"
-  # }
+  # Keep this block with registry_type = "acr". The module ignores it for ACR, but on
+  # Terraform versions before 1.12 leaving it out (null) fails `terraform plan`.
+  docker_credentials  = {
+    key_vault_name  = "portkey-kv"
+    key_vault_rg    = "portkey-rg"
+    username_secret = "docker-username"
+    password_secret = "docker-password"
+  }
 
   # Network Configuration
   network_mode   = "none"
@@ -212,6 +212,12 @@ module "portkey_gateway" {
 }
 output "gateway_url" {
     value = module.portkey_gateway.gateway_url
+}
+output "gateway_name" {
+    value = module.portkey_gateway.gateway_name
+}
+output "mcp_url" {                                                  # null unless server_mode is "mcp" or "all"
+    value = module.portkey_gateway.mcp_url
 }
 ```
 
@@ -474,7 +480,7 @@ The module has no variable for an IP allowlist on ACA ingress. With `ingress_typ
     --action Allow
   ```
 
-  Get the app names with `terraform output gateway_name`; for the MCP app, run the same command against its Container App. These rules are managed outside Terraform, so check that they are still in place after each `terraform apply`.
+  The module names the apps `gateway` and `mcp` (`terraform output gateway_name` returns the gateway app's name). Run the command for each app you deploy. These rules are managed outside Terraform, so check that they are still in place after each `terraform apply`.
 
 If you also use [IP whitelisting for the Management Plane](#ip-whitelisting), include the Management Plane's addresses in your allow rules.
 
@@ -512,7 +518,11 @@ secrets = {
 No configuration needed. Terraform automatically creates a Storage Account and container.
 
 <Warning>
-With `network_mode = "none"`, the auto-created Storage Account has public network access enabled and no network rules. It fails to deploy in tenants with an Azure Policy that requires `networkAcls.defaultAction = Deny`, a common enterprise baseline. In VNet deployments the module adds a deny-by-default rule that allows only the ACA subnet. If your tenant enforces such a policy and you deploy without a VNet, pre-create a compliant Storage Account, allow the gateway to reach it (for example, through a private endpoint in a VNet deployment, or by allowing the Container Apps environment's outbound IPs), and pass it with `storage_config` (see [Using Existing Storage Account](#storage-configuration)).
+With `network_mode = "none"`, the auto-created Storage Account has public network access enabled and no network rules. It fails to deploy in tenants with an Azure Policy that requires `networkAcls.defaultAction = Deny`, a common enterprise baseline. If your tenant enforces such a policy and you deploy without a VNet, pre-create a compliant Storage Account, allow the gateway to reach it (for example, by allowing the Container Apps environment's outbound IPs), and pass it with `storage_config` (see [Using Existing Storage Account](#storage-configuration)).
+</Warning>
+
+<Warning>
+In VNet deployments (`network_mode = "new"` or `"existing"`), the auto-created Storage Account has **public network access disabled**. With public access disabled, Azure ignores the module's ACA subnet network rule, so traffic reaches Blob storage only through a private endpoint, and the module does not create one. Unless you use `LOG_STORE = "control_plane"`, add a Blob private endpoint for the Storage Account in the VNet (for example, in the private endpoints subnet) and a `privatelink.blob.core.windows.net` Private DNS zone linked to the VNet. Otherwise the gateway cannot write logs. The same applies to an existing Storage Account with public access disabled.
 </Warning>
 
 **Optional: Customize container name:**
@@ -586,6 +596,12 @@ resource_group_name = "portkey-rg"
 
 registry_type = "acr"
 acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
+docker_credentials = {                      # Ignored for ACR; required on Terraform < 1.12
+  key_vault_name  = "portkey-kv"
+  key_vault_rg    = "portkey-rg"
+  username_secret = "docker-username"
+  password_secret = "docker-password"
+}
 gateway_image = {
   image = "airsgw/gateway_enterprise"
   tag   = "<gateway-version>"
@@ -645,6 +661,12 @@ resource_group_name = "portkey-rg"
 
 registry_type = "acr"
 acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
+docker_credentials = {                      # Ignored for ACR; required on Terraform < 1.12
+  key_vault_name  = "portkey-kv"
+  key_vault_rg    = "portkey-rg"
+  username_secret = "docker-username"
+  password_secret = "docker-password"
+}
 gateway_image = {
   image = "airsgw/gateway_enterprise"
   tag   = "<gateway-version>"
@@ -735,6 +757,12 @@ resource_group_name = "portkey-rg"
 
 registry_type = "acr"
 acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
+docker_credentials = {                      # Ignored for ACR; required on Terraform < 1.12
+  key_vault_name  = "portkey-kv"
+  key_vault_rg    = "portkey-rg"
+  username_secret = "docker-username"
+  password_secret = "docker-password"
+}
 gateway_image = {
   image = "airsgw/gateway_enterprise"
   tag   = "<gateway-version>"
