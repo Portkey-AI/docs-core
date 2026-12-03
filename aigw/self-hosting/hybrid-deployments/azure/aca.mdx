@@ -15,7 +15,7 @@ description: This document provides comprehensive instructions for deploying Pri
 
 Ensure the following tools and resources are installed and available:
 
-* [Azure Subscription](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account) with permissions to create Container Apps, Key Vault, Storage, VNet, Application Gateway, etc.
+* [Azure Subscription](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account) with permissions to create Container Apps, Key Vault, Storage, VNet, Application Gateway, etc. Module v3.0.0 and later also creates custom role definitions and role assignments, so the identity running Terraform needs `Microsoft.Authorization/roleDefinitions/write` and `Microsoft.Authorization/roleAssignments/write` (for example, **Owner**, or **Contributor** plus **User Access Administrator**) on the resource group.
 * [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) configured with credentials
 * [Terraform](https://developer.hashicorp.com/terraform/install) v1.5 or later
 
@@ -64,7 +64,30 @@ az keyvault secret set --vault-name ${kv} --name portkey-client-auth --value "<p
 az keyvault secret set --vault-name ${kv} --name organisations-to-sync --value "<organisation-id>"   # Provide your Portkey account organisation id
 ```
 
-### 2. Create Terraform Configuration Files
+### 2. Make the Gateway Image Available
+
+The Prisma AIRS AI Gateway image is `airsgw/gateway_enterprise` on `registry.portkey.ai`. Confirm the registry, image path and tag with the Palo Alto Networks team when they share your Docker credentials.
+
+The Terraform module (v3.0.0) pulls images either from Docker Hub (`registry_type = "dockerhub"`, registry host fixed to `docker.io`) or from an Azure Container Registry (`registry_type = "acr"`). It has no variable for another registry host, so `registry.portkey.ai` cannot be used directly. Import the image into an Azure Container Registry and deploy from there:
+
+```sh
+acr=portkeyacr                                   # Provide Azure Container Registry name
+tag=<gateway-version>                            # Gateway version shared by Palo Alto Networks
+
+# Create the registry if you do not have one
+# az acr create --name ${acr} --resource-group ${rg} --sku Standard
+
+az acr import \
+  --name ${acr} \
+  --source registry.portkey.ai/airsgw/gateway_enterprise:${tag} \
+  --image airsgw/gateway_enterprise:${tag} \
+  --username "<docker-username>" \
+  --password "<docker-password>"
+```
+
+Repeat the import for each new gateway version before you upgrade. With `registry_type = "acr"`, the module grants the Container Apps identity `AcrPull` on the registry, so the Docker credentials in Key Vault are not used at runtime.
+
+### 3. Create Terraform Configuration Files
 
 Create a new directory for your deployment:
 
@@ -73,7 +96,7 @@ mkdir portkey-gateway
 cd portkey-gateway
 ```
 
-### 3. Create Module Configuration
+### 4. Create Module Configuration
 
 Create a `main.tf` file:
 
@@ -93,15 +116,19 @@ provider "azurerm" {
 }
 
 module "portkey_gateway" {
-  source = "github.com/Portkey-AI/portkey-gateway-infrastructure//terraform/aca?ref=v1.1.3"                 # Change module version as per requirement
+  source = "github.com/Portkey-AI/portkey-gateway-infrastructure//terraform/aca?ref=v3.0.0"                 # Change module version as per requirement
 
   # Project Configuration
   project_name        = "portkey-gateway"
   environment         = "dev"
   resource_group_name = "portkey-rg"
 
-  # Docker Registry Configuration
-  registry_type       = "dockerhub"
+  # Container Registry Configuration (image imported in step 2)
+  registry_type = "acr"                                             # Set to "dockerhub" if Palo Alto Networks shares a Docker Hub image
+  acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
+
+  # Keep this block with registry_type = "acr". The module ignores it for ACR, but on
+  # Terraform versions before 1.12 leaving it out (null) fails `terraform plan`.
   docker_credentials  = {
     key_vault_name  = "portkey-kv"
     key_vault_rg    = "portkey-rg"
@@ -114,10 +141,11 @@ module "portkey_gateway" {
 
   # Ingress Configuration
   ingress_type          = "aca"
-  public_ingress        = true
+  public_ingress        = true                                      # Open to any client; see "Restricting Client Access"
 
   # Storage Configuration
-  # Can provide existing Azure blob storage for storing logs otherwise a storage account will be create.
+  # Can provide existing Azure blob storage for storing logs, otherwise a storage account will be created.
+  # Pre-create one if your tenant enforces deny-by-default storage network rules (see "Storage Configuration").
   # storage_config = {
   #   resource_group = "<storage-rg>"
   #   auth_mode = "managed"
@@ -129,8 +157,8 @@ module "portkey_gateway" {
   server_mode    = "gateway"                                        # Set to "all" for both AI Gateway and MCP deployment
 
   gateway_image = {
-    image = "portkeyai/gateway_enterprise"
-    tag   = "2.2.2"
+    image = "airsgw/gateway_enterprise"                             # Path inside your ACR, as imported in step 2
+    tag   = "<gateway-version>"                                     # Module default is 2.16.0 (portkeyai/gateway_enterprise)
   }
   gateway_config = {
     cpu   = 1
@@ -149,10 +177,19 @@ module "portkey_gateway" {
 
   environment_variables = {
     gateway = {
-      LOG_LEVEL             = "info"
-      NODE_ENV              = "development"
-      ANALYTICS_STORE       = "control_plane"
-      AZURE_MANAGED_VERSION = "2019-08-01"
+      # Required for Prisma AIRS builds (see "Required Gateway Environment Variables")
+      ALBUS_BASEPATH             = "<albus-basepath>"                 # Shared by Palo Alto Networks
+      CONTROL_PLANE_BASEPATH     = "<control-plane-basepath>"         # Shared by Palo Alto Networks
+      SERVER_MODE                = "<server-mode>"                    # Shared by Palo Alto Networks
+      LOG_STORE_FILE_PATH_FORMAT = "v2"
+
+      # Log and analytics destinations
+      LOG_STORE                  = "control_plane"                    # Module default is "azure"; see "Log Store"
+      ANALYTICS_STORE            = "control_plane"
+
+      LOG_LEVEL                  = "info"
+      NODE_ENV                   = "production"
+      AZURE_MANAGED_VERSION      = "2019-08-01"
     }
   }
 
@@ -176,7 +213,53 @@ module "portkey_gateway" {
 output "gateway_url" {
     value = module.portkey_gateway.gateway_url
 }
+output "gateway_name" {
+    value = module.portkey_gateway.gateway_name
+}
+output "mcp_url" {                                                  # null unless server_mode is "mcp" or "all"
+    value = module.portkey_gateway.mcp_url
+}
 ```
+
+<Note>
+**Module version:** the examples on this page target module **v3.0.0**. v3.0.0 is a breaking release: it replaces broad roles with least-privilege custom role definitions, pins the default gateway image tag to `2.16.0` instead of `latest`, and recreates the Control Plane Private Endpoint with a new DNS zone and FQDN. If you are upgrading an existing v1.x or v2.x deployment, follow [MIGRATION-v3.0.0.md](https://github.com/Portkey-AI/portkey-gateway-infrastructure/blob/v3.0.0/terraform/MIGRATION-v3.0.0.md) before you run `terraform apply`.
+</Note>
+
+### 5. Deploy
+
+```sh
+terraform init
+terraform plan
+terraform apply
+```
+
+## Required Gateway Environment Variables
+
+The gateway image has defaults for these variables that point to generic hosts. Set them in `environment_variables.gateway` for every Prisma AIRS deployment. The Palo Alto Networks team shares the values with your Client Auth Key.
+
+| Variable | Value | What goes wrong without it |
+|---|---|---|
+| `ALBUS_BASEPATH` | Shared by Palo Alto Networks | Registration and sync fail with `AB05 Unauthorized`. |
+| `CONTROL_PLANE_BASEPATH` | Shared by Palo Alto Networks | Log and analytics upload fails with `401 Invalid Request`. |
+| `SERVER_MODE` | Shared by Palo Alto Networks | No errors are raised, but logs and analytics are not uploaded. |
+| `LOG_STORE_FILE_PATH_FORMAT` | `v2` (recommended) or `v1` | Logs use the flat `v1` path layout. See [Log Object Path Format](/aigw/product/enterprise-offering/components#log-object-path-format). |
+
+<Note>
+`SERVER_MODE` here is the gateway container's environment variable. It is separate from the Terraform `server_mode` variable, which decides which Container Apps the module creates. The module sets `SERVER_MODE = "mcp"` on the MCP app itself; it does not set it on the gateway app.
+</Note>
+
+### Log Store
+
+The module sets `LOG_STORE = "azure"` on every app, which writes full request and response logs to the Azure Blob Storage container the module creates or that you pass in `storage_config`. Values in `environment_variables.gateway` override it.
+
+| `LOG_STORE` | Where log bodies are stored | Logs in Strata Cloud Manager |
+|---|---|---|
+| `azure` (module default) | Your Azure storage account | Full log details are read from your storage through the gateway, so they depend on [inbound connectivity](#inbound-connectivity-management-plane-to-data-plane) and on storage network rules. If either blocks access, logs are not visible in Strata Cloud Manager. |
+| `control_plane` | The AI Gateway Management Plane | Visible without inbound connectivity or storage access. Log bodies leave your Azure tenant. |
+
+Choose `azure` when log data must stay in your tenant, and `control_plane` when you want logs visible in Strata Cloud Manager without opening inbound access.
+
+`ANALYTICS_STORE` is a separate setting. It controls where analytics (metrics such as cost, tokens and latency) are sent, not where log bodies are stored. Keep `ANALYTICS_STORE = "control_plane"` with either `LOG_STORE` value.
 
 ## Advanced Configuration
 
@@ -224,7 +307,32 @@ mcp_config = {
 }
 ```
 
-**Note**: When `server_mode = "all"` with Application Gateway, you must configure either host-based.
+**Gateway + MCP with plain ACA ingress (no VNet, no Application Gateway):**
+
+`server_mode = "all"` also works with `ingress_type = "aca"`. The module creates two independent Container Apps, each with its own ACA FQDN, so no host-based routing is needed:
+
+```hcl
+network_mode   = "none"
+ingress_type   = "aca"
+public_ingress = true
+
+server_mode = "all"
+```
+
+After the first `terraform apply`, read both URLs:
+
+```sh
+terraform output gateway_url
+terraform output mcp_url
+```
+
+Set `mcp_gateway_base_url` to the `mcp_url` value and apply again. If it is not set, the gateway uses the internal address `http://mcp`, which clients outside the environment cannot reach.
+
+**Note**: When `server_mode = "all"` with Application Gateway, you must use host-based routing: set `routing_mode = "host"` with both `gateway_host` and `mcp_host` in `app_gateway_config` (see [Host-based Routing](#application-gateway-ingress)).
+
+<Warning>
+The MCP Gateway is a separate Container App with its own ingress. Network or IP restrictions applied to the gateway app do not apply to the MCP app. Configure them on each app. See [Restricting Client Access](#restricting-client-access).
+</Warning>
 
 ### Auto-Scaling Configuration
 
@@ -355,6 +463,27 @@ app_gateway_config = {
 }
 ```
 
+### Restricting Client Access
+
+The module has no variable for an IP allowlist on ACA ingress. With `ingress_type = "aca"` and `public_ingress = true`, the gateway endpoint (and the MCP endpoint, if deployed) accepts requests from any IP address. Requests still need a valid API key, but restrict network access for production deployments using one of these options:
+
+- **Application Gateway with WAF (recommended):** deploy with `network_mode = "new"` or `"existing"` and `ingress_type = "application_gateway"`. The Container Apps environment becomes internal and the Application Gateway is the only entry point. Restrict client IPs with WAF custom rules or an NSG on the Application Gateway subnet.
+- **Private ingress:** deploy in a VNet with `public_ingress = false` and reach the gateway from peered networks, VPN or ExpressRoute only.
+- **ACA ingress IP restrictions:** add allow rules on each Container App after deployment:
+
+  ```sh
+  az containerapp ingress access-restriction set \
+    --name <gateway-app-name> \
+    --resource-group <rg-name> \
+    --rule-name allow-corp \
+    --ip-address <cidr> \
+    --action Allow
+  ```
+
+  The module names the apps `gateway` and `mcp` (`terraform output gateway_name` returns the gateway app's name). Run the command for each app you deploy. These rules are managed outside Terraform, so check that they are still in place after each `terraform apply`.
+
+If you also use [IP whitelisting for the Management Plane](#ip-whitelisting), include the Management Plane's addresses in your allow rules.
+
 ### Azure Managed Redis
 
 Use Azure Cache for Redis instead of the built-in container:
@@ -387,6 +516,14 @@ secrets = {
 **Using Auto-Created Storage (Default):**
 
 No configuration needed. Terraform automatically creates a Storage Account and container.
+
+<Warning>
+With `network_mode = "none"`, the auto-created Storage Account has public network access enabled and no network rules. It fails to deploy in tenants with an Azure Policy that requires `networkAcls.defaultAction = Deny`, a common enterprise baseline. If your tenant enforces such a policy and you deploy without a VNet, pre-create a compliant Storage Account, allow the gateway to reach it (for example, by allowing the Container Apps environment's outbound IPs), and pass it with `storage_config` (see [Using Existing Storage Account](#storage-configuration)).
+</Warning>
+
+<Warning>
+In VNet deployments (`network_mode = "new"` or `"existing"`), the auto-created Storage Account has **public network access disabled**. With public access disabled, Azure ignores the module's ACA subnet network rule, so traffic reaches Blob storage only through a private endpoint, and the module does not create one. Unless you use `LOG_STORE = "control_plane"`, add a Blob private endpoint for the Storage Account in the VNet (for example, in the private endpoints subnet) and a `privatelink.blob.core.windows.net` Private DNS zone linked to the VNet. Otherwise the gateway cannot write logs. The same applies to an existing Storage Account with public access disabled.
+</Warning>
 
 **Optional: Customize container name:**
 
@@ -457,12 +594,17 @@ environment         = "dev"
 subscription_id     = "<your-subscription-id>"
 resource_group_name = "portkey-rg"
 
-registry_type = "dockerhub"
-docker_credentials = {
+registry_type = "acr"
+acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
+docker_credentials = {                      # Ignored for ACR; required on Terraform < 1.12
   key_vault_name  = "portkey-kv"
   key_vault_rg    = "portkey-rg"
   username_secret = "docker-username"
   password_secret = "docker-password"
+}
+gateway_image = {
+  image = "airsgw/gateway_enterprise"
+  tag   = "<gateway-version>"
 }
 
 secrets_key_vault = {
@@ -486,9 +628,14 @@ server_mode = "gateway"
 
 environment_variables = {
   gateway = {
-    LOG_LEVEL          = "info"
-    NODE_ENV           = "development"
-    ANALYTICS_STORE    = "control_plane"
+    ALBUS_BASEPATH             = "<albus-basepath>"            # Shared by Palo Alto Networks
+    CONTROL_PLANE_BASEPATH     = "<control-plane-basepath>"    # Shared by Palo Alto Networks
+    SERVER_MODE                = "<server-mode>"               # Shared by Palo Alto Networks
+    LOG_STORE_FILE_PATH_FORMAT = "v2"
+    LOG_STORE                  = "control_plane"               # Or "azure" to keep log bodies in your storage account
+    ANALYTICS_STORE            = "control_plane"
+    LOG_LEVEL                  = "info"
+    NODE_ENV                   = "production"
   }
 }
 
@@ -512,12 +659,17 @@ environment         = "dev"
 subscription_id     = "<your-subscription-id>"
 resource_group_name = "portkey-rg"
 
-registry_type = "dockerhub"
-docker_credentials = {
+registry_type = "acr"
+acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
+docker_credentials = {                      # Ignored for ACR; required on Terraform < 1.12
   key_vault_name  = "portkey-kv"
   key_vault_rg    = "portkey-rg"
   username_secret = "docker-username"
   password_secret = "docker-password"
+}
+gateway_image = {
+  image = "airsgw/gateway_enterprise"
+  tag   = "<gateway-version>"
 }
 
 secrets_key_vault = {
@@ -571,9 +723,14 @@ gateway_config = {
 
 environment_variables = {
   gateway = {
-    LOG_LEVEL          = "info"
-    NODE_ENV           = "development"
-    ANALYTICS_STORE    = "control_plane"
+    ALBUS_BASEPATH             = "<albus-basepath>"            # Shared by Palo Alto Networks
+    CONTROL_PLANE_BASEPATH     = "<control-plane-basepath>"    # Shared by Palo Alto Networks
+    SERVER_MODE                = "<server-mode>"               # Shared by Palo Alto Networks
+    LOG_STORE_FILE_PATH_FORMAT = "v2"
+    LOG_STORE                  = "control_plane"               # Or "azure" to keep log bodies in your storage account
+    ANALYTICS_STORE            = "control_plane"
+    LOG_LEVEL                  = "info"
+    NODE_ENV                   = "production"
   }
 }
 
@@ -598,12 +755,17 @@ environment         = "dev"
 subscription_id     = "<your-subscription-id>"
 resource_group_name = "portkey-rg"
 
-registry_type = "dockerhub"
-docker_credentials = {
+registry_type = "acr"
+acr_id        = "/subscriptions/<subscription-id>/resourceGroups/<rg-name>/providers/Microsoft.ContainerRegistry/registries/<acr-name>"
+docker_credentials = {                      # Ignored for ACR; required on Terraform < 1.12
   key_vault_name  = "portkey-kv"
   key_vault_rg    = "portkey-rg"
   username_secret = "docker-username"
   password_secret = "docker-password"
+}
+gateway_image = {
+  image = "airsgw/gateway_enterprise"
+  tag   = "<gateway-version>"
 }
 
 secrets_key_vault = {
@@ -657,9 +819,14 @@ mcp_config = {
 
 environment_variables = {
   gateway = {
-    LOG_LEVEL          = "info"
-    NODE_ENV           = "development"
-    ANALYTICS_STORE    = "control_plane"
+    ALBUS_BASEPATH             = "<albus-basepath>"            # Shared by Palo Alto Networks
+    CONTROL_PLANE_BASEPATH     = "<control-plane-basepath>"    # Shared by Palo Alto Networks
+    SERVER_MODE                = "<server-mode>"               # Shared by Palo Alto Networks
+    LOG_STORE_FILE_PATH_FORMAT = "v2"
+    LOG_STORE                  = "control_plane"               # Or "azure" to keep log bodies in your storage account
+    ANALYTICS_STORE            = "control_plane"
+    LOG_LEVEL                  = "info"
+    NODE_ENV                   = "production"
   }
 }
 
