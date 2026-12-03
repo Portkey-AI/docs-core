@@ -28,7 +28,7 @@ To keep an `http` URL or a private-network host working, add the host to `TRUSTE
 
 ### Decisions API: Google Gemini
 
-The Decisions API (`/v1/decisions`) now supports Google Gemini with the `gemini-decision-1` model. Send either the Jev or the OpenAI request shape, and the response comes back in the same shape. Images, audio, video, and documents passed as URLs get their `mime_type` from the file extension.
+The Decisions API (`/v1/decisions`) now supports Google Gemini with the `gemini-decision-1` model. Send either the Jev or the OpenAI request shape, and the response comes back in the same shape. On OpenAI-shape requests, images, audio, video, and documents passed as URLs get their `mime_type` from the file extension, unless you set `mime_type` explicitly.
 
 [Decisions API](/product/ai-gateway/decisions-api)
 
@@ -40,7 +40,7 @@ The Azure Key Vault secret manager now authenticates with AKS Workload Identity 
 
 ### Guardrail Updates
 
-- **Input Guardrails**: Custom input guardrails can now turn off streaming on `/v1/messages` and `/v1/responses` requests, matching `/chat/completions` and `/completions`. The client still receives a stream. A Responses request with `background: true` can't have streaming turned off, and fails with an error. [Bring Your Own Guardrails](/integrations/guardrails/bring-your-own-guardrails)
+- **Input Guardrails**: Input guardrails that change the request can now turn off streaming on `/v1/messages` and `/v1/responses` requests, matching `/chat/completions` and `/completions`. The client still receives a stream. A Responses request with `background: true` can't have streaming turned off, and returns a 400 error. [Bring Your Own Guardrails](/integrations/guardrails/bring-your-own-guardrails)
 - **Regex Match**: The new `checkLastUserMessage` option scans the last user message instead of the last message of any role, such as a tool result. It applies to request guardrails on `/chat/completions` and `/messages` only, and is off by default. [Regex Match Guardrail](/integrations/guardrails/regex)
 - **Bedrock Guardrails**: Checks that can't be evaluated, such as an invalid guardrail ID or version or a network failure, now return a failed verdict instead of passing, so `failOnError` is honored. [Bedrock Guardrails](/integrations/guardrails/bedrock-guardrails)
 - **Bedrock Guardrails**: Successful checks now include the `data` field in the result. [Bedrock Guardrails](/integrations/guardrails/bedrock-guardrails)
@@ -50,8 +50,9 @@ The Azure Key Vault secret manager now authenticates with AKS Workload Identity 
 - **Anthropic**: The `thread` parameter on `/v1/messages` is now passed through. [Messages API](/product/ai-gateway/messages-api)
 - **Anthropic**: The `cache_creation` usage breakdown is now included in streamed responses and logs, and is returned even when empty. [Anthropic Integration](/integrations/llms/anthropic)
 - **OpenAI / Azure OpenAI**: `context_management` on `/v1/responses` is now passed through. [Responses API](/product/ai-gateway/responses-api)
-- **OpenAI / Azure OpenAI**: Cost for `/v1/messages` requests served through the Responses API is now calculated from corrected token counts, instead of counting cached tokens twice. [Cost Management](/product/observability/cost-management)
-- **OpenAI**: Streamed and token-based image generation and edits are now costed from the token usage reported by OpenAI, instead of being left out of the cost. [Cost Management](/product/observability/cost-management)
+- **OpenAI / Azure OpenAI**: Cost for `/v1/messages` requests served through the Responses API now bills cached input tokens at the cache rate, instead of the full input rate. [Cost Management](/product/observability/cost-management)
+- **Amazon Bedrock Mantle**: Cost for `/v1/messages` requests to OpenAI models is now calculated from corrected token counts, instead of counting cached tokens twice. [Cost Management](/product/observability/cost-management)
+- **OpenAI / Azure OpenAI**: Image generation and edits on token-priced models, including streamed requests, are now costed from the token usage reported by the provider, instead of being recorded at $0. Image input tokens are now included in the cost. [Cost Management](/product/observability/cost-management)
 - **OpenAI**: Batch output retrieval now honors `custom_host`, instead of calling the default OpenAI endpoint. [OpenAI Integration](/integrations/llms/openai)
 - **Azure AI Foundry**: `cohere-embed-v5` models on `/v1/embeddings` are now routed to Cohere's native embed endpoint, with token and cost tracking. `input_type` defaults to `search_document`. [Azure AI Foundry Integration](/integrations/llms/azure-foundry)
 - **Google Gemini**: The API key is now sent in the `x-goog-api-key` header, instead of the `?key=` URL parameter. [Gemini Integration](/integrations/llms/gemini)
@@ -59,13 +60,13 @@ The Azure Key Vault secret manager now authenticates with AKS Workload Identity 
 - **Together AI**: Cached prompt tokens on chat completions are now billed at the cache rate. [Together AI Integration](/integrations/llms/together-ai)
 - **DeepSeek**: Cached input tokens are now billed at the cache rate. [DeepSeek Integration](/integrations/llms/deepseek)
 - **DashScope**: Cached input tokens are now billed at the cache rate. [DashScope Integration](/integrations/llms/dashscope)
-- **DashScope**: Usage on `/v1/messages` is now reported correctly. [DashScope Integration](/integrations/llms/dashscope)
+- **DashScope**: Token counts and cost on `/v1/messages` are now recorded correctly in logs, instead of being logged as zero. [DashScope Integration](/integrations/llms/dashscope)
 - **Amazon Bedrock**: Requests with tool-call history but no `tools`, such as compaction, are no longer rejected by Bedrock Converse. [Bedrock Integration](/integrations/llms/bedrock/aws-bedrock)
-- **Amazon Bedrock Mantle**: Fixed error responses on `/v1/responses` not using Mantle's error format. [Responses API](/product/ai-gateway/responses-api)
 
 ### Fixes and Improvements
 
-- **Messages API**: Fixed cached tokens being counted twice in `usage` on `/v1/messages` requests that the gateway sends to OpenAI, Azure OpenAI, or Amazon Bedrock Mantle through the Responses API. `input_tokens` now excludes cached tokens, so it no longer overlaps with `cache_read_input_tokens`. [Messages API](/product/ai-gateway/messages-api)
+- **Messages API**: `usage` on `/v1/messages` requests that the gateway sends to OpenAI, Azure OpenAI, or OpenAI models on Amazon Bedrock Mantle through the Responses API now matches Anthropic's. `input_tokens` now excludes cached tokens, instead of overlapping with `cache_read_input_tokens`, and cache writes are reported in `cache_creation_input_tokens`. [Messages API](/product/ai-gateway/messages-api)
+- **Responses API**: The error code and message of streaming `/v1/responses` errors are now preserved in logs, including Bedrock Mantle's error format. [Responses API](/product/ai-gateway/responses-api)
 - **Messages API / Responses API**: A stream cut off before its final event now ends with a `stream_incomplete` error event on `/v1/messages` and a `response.incomplete` event on `/v1/responses`, instead of a response that looks successful. [Messages API](/product/ai-gateway/messages-api) · [Responses API](/product/ai-gateway/responses-api)
 - **Models API**: `GET /v1/models` is no longer blocked when an API key or workspace budget is exhausted. [Models API](/api-reference/inference-api/models/models)
 - **MCP Gateway**: The gateway now blocks a tool call, instead of running it without the guardrail, when the tool's guardrail can't be loaded. This happens when the control plane returns an error, times out, or no longer has the guardrail, and it applies only to the tools the guardrail is attached to. The client gets JSON-RPC error `-32447`, separate from the `-32446` returned when a guardrail blocks a call. Retry once the guardrail can be loaded again. [MCP Guardrails](/product/mcp-gateway/guardrails)
