@@ -1395,6 +1395,112 @@ curl "https://aigw.portkey.ai/v1/chat/completions" \
 You can edit generated images by continuing the conversation. Pass the image data from the previous response back in the messages:
 
 
+## Decisions (Gemini Decision 1)
+
+`gemini-decision-1` returns typed judgments (probability, choice, or score) instead of generated text, and generates no output tokens. Calls go through `/v1/decisions`. See the [Decisions API](/aigw/product/ai-gateway/decisions-api) for the full request and response reference.
+
+<Note>
+  Gemini Decisions is available on the Gemini Developer API (Google AI Studio) only, not Vertex AI. Streaming is not supported.
+</Note>
+
+Add the `@google` provider in Model Catalog, then set `model` to `@google/gemini-decision-1`. Both request shapes work and the response follows the shape of the request. **Use the OpenAI shape for media input.** The Jev shape is text-only.
+
+```sh cURL
+curl --request POST \
+  --url https://aigw.portkey.ai/v1/decisions \
+  --header 'Content-Type: application/json' \
+  --header "Authorization: Bearer $PORTKEY_API_KEY" \
+  --data '{
+  "model": "@google/gemini-decision-1",
+  "input": [
+    {
+      "role": "user",
+      "content": [
+        {"type": "input_text", "text": "Return request #8821. Customer photo:"},
+        {"type": "input_image", "image_url": "https://example.com/photo.jpg"}
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "type": "predicate",
+      "name": "visible_damage",
+      "instructions": "Does the photo show physical damage to the device?"
+    },
+    {
+      "type": "choice",
+      "name": "action",
+      "instructions": "What should support do?",
+      "choices": [
+        {"value": "refund", "description": "Clear damage on arrival."},
+        {"value": "replace", "description": "Damaged but repairable."},
+        {"value": "none", "description": "No damage."}
+      ]
+    }
+  ]
+}'
+```
+
+```json Response (values are illustrative)
+{
+  "model": "gemini-decision-1",
+  "answers": [
+    { "type": "predicate", "name": "visible_damage", "probability": 0.93 },
+    {
+      "type": "choice",
+      "name": "action",
+      "choice": "replace",
+      "probabilities": [
+        { "value": "refund", "probability": 0.2 },
+        { "value": "replace", "probability": 0.7 },
+        { "value": "none", "probability": 0.1 }
+      ],
+      "confidence": 0.7
+    }
+  ],
+  "usage": { "input_tokens": 1295, "output_tokens": 0 },
+  "provider": "google"
+}
+```
+
+### Media input
+
+In the OpenAI shape, `input_image` carries images, audio, video, and PDFs. Gemini needs a typed block for each, so Portkey picks the block from the file's mime type:
+
+| `image_url` value | Mime type taken from |
+|:---|:---|
+| `data:<mime>;base64,...` | The data URI |
+| `https://...` URL | The file extension, such as `.pdf`, `.mp3`, `.mp4` |
+| `{ "url": "...", "mime_type": "audio/wav" }` | The `mime_type` field. Use for URLs without an extension, or when the extension is ambiguous (`.webm` and `.mpeg` default to video) |
+
+`image/*` becomes an image block, `audio/*` audio, `video/*` video, and anything else (such as `application/pdf`) a document. A URL with no extension and no `mime_type` is sent as an image.
+
+- Gemini limits inline data to 100 MB per request (50 MB for PDFs) and URLs to 15 MB each. Send large files as URLs, since the gateway's request size limit applies to inline data.
+- Use `https://` URLs. `gs://` and YouTube URLs are not supported.
+- `file_id` is not supported and returns `400`.
+- Gemini returns its own error for a media type or content it cannot read.
+
+### Other input
+
+| Input | Handling |
+|:---|:---|
+| `input_json` parts | Sent as JSON text |
+| Developer, system, and assistant messages, tool calls, and tool outputs | Flattened to text with role labels, since Gemini has no conversation blocks |
+| Question `instructions` | Text only. Media in `instructions` is rejected by Gemini |
+| `safety_identifier` and other unsupported fields | Ignored |
+| Part types Portkey does not map, such as `input_file` | Forwarded unchanged. Gemini returns `400` and lists the types it accepts |
+
+Gemini enforces its own limits and returns its error as is: up to 1,000 questions per request, question names of 1–64 characters matching `[A-Za-z0-9_-]`, and 2–255 options per choice or levels per score. Duplicate question names return `400` from Portkey.
+
+### Notes
+
+- Gemini bills input tokens only. `usage.output_tokens` is always `0`.
+- Media requests only work on Gemini. Other decisions providers accept fewer media types (Jev providers none, OpenAI images only), so a fallback target can reject the same request.
+- [Guardrails](/aigw/product/guardrails/decisions-guardrails) scan text only. Media is not scanned.
+- In the Jev shape, a score level given as `{ label, description }` comes back in `legend` as `label: description`. In the OpenAI shape, score labels come back as sent.
+
+For model details and limits, see Google's [Decisions API guide](https://aistudio.google.com/docs/decisions-api).
+
 ## Next Steps
 
 <CardGroup cols={2}>
