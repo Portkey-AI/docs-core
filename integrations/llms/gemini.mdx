@@ -2797,6 +2797,124 @@ In the OpenAI shape, `input_image` carries images, audio, video, and PDFs. Gemin
 
 `image/*` becomes an image block, `audio/*` audio, `video/*` video, and anything else (such as `application/pdf`) a document. A URL with no extension and no `mime_type` is sent as an image.
 
+<CodeGroup>
+
+```sh PDF (data URI)
+PDF_B64=$(base64 < invoice.pdf | tr -d '\n')
+
+curl --request POST \
+  --url https://api.portkey.ai/v1/decisions \
+  --header 'Content-Type: application/json' \
+  --header "x-portkey-api-key: $PORTKEY_API_KEY" \
+  --data @- <<JSON
+{
+  "model": "@google/gemini-decision-1",
+  "input": [
+    {
+      "role": "user",
+      "content": [
+        {"type": "input_image", "image_url": "data:application/pdf;base64,$PDF_B64"}
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "type": "predicate",
+      "name": "has_po_number",
+      "instructions": "Does the invoice include a purchase order number?"
+    },
+    {
+      "type": "choice",
+      "name": "expense_category",
+      "instructions": "Which expense category fits this invoice?",
+      "choices": [
+        {"value": "cloud", "description": "Servers, compute, hosting, or storage."},
+        {"value": "software", "description": "SaaS subscriptions or licenses."},
+        {"value": "travel", "description": "Flights, hotels, meals, or transport."},
+        {"value": "other", "description": "Anything else."}
+      ]
+    }
+  ]
+}
+JSON
+```
+
+```sh Audio (URL)
+curl --request POST \
+  --url https://api.portkey.ai/v1/decisions \
+  --header 'Content-Type: application/json' \
+  --header "x-portkey-api-key: $PORTKEY_API_KEY" \
+  --data '{
+  "model": "@google/gemini-decision-1",
+  "input": [
+    {
+      "role": "user",
+      "content": [
+        {"type": "input_text", "text": "Call recording:"},
+        {"type": "input_image", "image_url": "https://storage.googleapis.com/generativeai-downloads/audio/rehearsing.wav"}
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "type": "predicate",
+      "name": "mentions_launch",
+      "instructions": "Is the speaker talking about a product campaign launch?"
+    },
+    {
+      "type": "score",
+      "name": "delivery",
+      "instructions": "How fluent and prepared does the speaker sound?",
+      "levels": [
+        {"label": "Hesitant", "description": "Searching for notes or self-correcting."},
+        {"label": "Steady", "description": "Mostly steady with minor pauses."},
+        {"label": "Polished", "description": "Fluent and confident throughout."}
+      ]
+    }
+  ]
+}'
+```
+
+```sh Video (URL with mime_type)
+curl --request POST \
+  --url https://api.portkey.ai/v1/decisions \
+  --header 'Content-Type: application/json' \
+  --header "x-portkey-api-key: $PORTKEY_API_KEY" \
+  --data '{
+  "model": "@google/gemini-decision-1",
+  "input": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "input_image",
+          "image_url": {
+            "url": "https://storage.googleapis.com/generativeai-downloads/videos/ForBiggerBlazes.mp4",
+            "mime_type": "video/mp4"
+          }
+        }
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "type": "predicate",
+      "name": "shows_fire",
+      "instructions": "Does the video show fire or flames?"
+    },
+    {
+      "type": "predicate",
+      "name": "person_visible",
+      "instructions": "Is a person visible in the video?"
+    }
+  ]
+}'
+```
+
+</CodeGroup>
+
+`mime_type` is optional when the URL ends in a known extension, as `.mp4` does here. Add it for URLs without one.
+
 - Gemini limits inline data to 100 MB per request (50 MB for PDFs) and URLs to 15 MB each. Send large files as URLs, since the gateway's request size limit applies to inline data.
 - Use `https://` URLs. `gs://` and YouTube URLs are not supported.
 - `file_id` is not supported and returns `400`.
