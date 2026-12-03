@@ -9,6 +9,10 @@ This page covers three tasks. Each has an app flow and an API flow.
 2. [Export logs](#2-export-logs): create an export job for your request logs
 3. [Download exported logs](#3-download-exported-logs): get the finished file
 
+<Note>
+  Have a list of log IDs, such as from a data pack? See [Export specific logs by ID](#export-specific-logs-by-id).
+</Note>
+
 ## 1. Access audit logs
 
 Audit logs record administrative changes: who made a change, to which resource, and when.
@@ -42,7 +46,7 @@ Audit logs are available in SCM. An audit logs endpoint is not published in the 
 
 ## 2. Export logs
 
-Exports run as jobs. Each job writes your request logs for a time range to a JSONL file, up to 50,000 logs per job.
+Exports run as jobs. Each job writes your request logs for a time range, or for a list of log IDs, to a JSONL file, up to 50,000 logs per job.
 
 ### Export in SCM
 
@@ -93,6 +97,45 @@ curl -X POST "https://aigw.portkey.ai/v1/logs/exports/EXPORT_ID/start" \
 
 For the full list of fields, restrictions on exportable fields, and a complete script, see [Logs Export](/aigw/product/observability/logs-export).
 
+### Export specific logs by ID
+
+To get the full request and response for a list of log IDs, create an export with `filters.ids`. Use an organisation admin API key.
+
+```bash
+curl -X POST "https://aigw.portkey.ai/v1/logs/exports" \
+  -H "Authorization: Bearer YOUR_ADMIN_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "description": "Logs by ID",
+    "requested_data": ["id", "created_at", "request", "response"],
+    "filters": { "ids": ["LOG_ID_1", "LOG_ID_2"] }
+  }'
+```
+
+Then [start the export](#export-with-the-api) and [download it](#download-with-the-api) as for any other export.
+
+- Include 1 to 50,000 IDs per export. For a longer list, create more than one export.
+- Use `ids` only. Don't combine it with a date range or other filters.
+- You can't change the IDs on an export after creating it. Create a new export.
+- Export by ID returns logs even if they are older than your log retention period.
+- If your organisation blocks fields such as `request` or `response` from exports, creating the export is rejected. Check what is allowed with `GET /v1/logs/exports/field-restrictions`.
+- Export by ID is for logs only.
+
+#### Hybrid deployments
+
+Hybrid deployments store logs only in your own log store. If the IDs you have belong to logs stored on the AI Gateway SaaS, add the query param `saas-logs-only=true` when creating the export:
+
+```bash
+curl -X POST "https://aigw.portkey.ai/v1/logs/exports?saas-logs-only=true" \
+  -H "Authorization: Bearer YOUR_ADMIN_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "description": "SaaS logs by ID",
+    "requested_data": ["id", "created_at", "request", "response"],
+    "filters": { "ids": ["LOG_ID_1", "LOG_ID_2"] }
+  }'
+```
+
 ## 3. Download exported logs
 
 ### Download in SCM
@@ -110,7 +153,7 @@ Click **Download** next to the completed export. The file is in JSONL format, on
 
 <Steps>
 <Step title="Check the export status">
-`GET /v1/logs/exports/{export_id}`. Repeat until `status` is `success`. A status of `failure` means the job failed.
+`GET /v1/logs/exports/{export_id}`. Check about every 30 seconds until `status` is `success`. A status of `failure` means the job failed.
 
 ```bash
 curl "https://aigw.portkey.ai/v1/logs/exports/EXPORT_ID" \
@@ -118,7 +161,7 @@ curl "https://aigw.portkey.ai/v1/logs/exports/EXPORT_ID" \
 ```
 </Step>
 <Step title="Get the download URL">
-`GET /v1/logs/exports/{export_id}/download` returns a signed URL.
+`GET /v1/logs/exports/{export_id}/download` returns a signed URL. Use an organisation admin API key.
 
 ```bash
 curl "https://aigw.portkey.ai/v1/logs/exports/EXPORT_ID/download" \
@@ -126,11 +169,43 @@ curl "https://aigw.portkey.ai/v1/logs/exports/EXPORT_ID/download" \
 ```
 </Step>
 <Step title="Download the file">
+The signed URL expires quickly, so download the file right away. If the link has expired, request a new one.
+
 ```bash
 curl -o logs_export.jsonl "SIGNED_DOWNLOAD_URL"
 ```
 </Step>
 </Steps>
+
+### Deleted exports
+
+An organisation admin API key can fetch the status of a deleted export and download it. Add `?status=archived` to either call:
+
+```bash
+# Check the status (returns "archived")
+curl "https://aigw.portkey.ai/v1/logs/exports/EXPORT_ID?status=archived" \
+  -H "Authorization: Bearer YOUR_ADMIN_API_KEY"
+
+# Get the signed download URL
+curl "https://aigw.portkey.ai/v1/logs/exports/EXPORT_ID/download?status=archived" \
+  -H "Authorization: Bearer YOUR_ADMIN_API_KEY"
+```
+
+Without `?status=archived`, a deleted export returns not found.
+
+## Other data
+
+- **Hook results:** results stored with your logs are included in log exports.
+- **Fine-tuning runs:** list jobs with `GET /v1/fine_tuning/jobs` and open one with `GET /v1/fine_tuning/jobs/{job_id}`.
+
+## Troubleshooting
+
+| What you see | Likely cause | What to do |
+|---|---|---|
+| Fewer logs in the export than IDs in your list | Some IDs don't exist or belong to another organisation | Check the IDs against your list |
+| `400` when creating an export | `ids` combined with other filters, an empty list, or a blocked field | Use `ids` only and check `GET /v1/logs/exports/field-restrictions` |
+| `401` or `403` | The key isn't an organisation admin key, or (for export by ID) the organisation has a hybrid deployment | Use an organisation admin API key |
+| The download link doesn't work | The signed link expired | Request a new link and download right away |
 
 ## Related
 

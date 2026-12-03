@@ -84,6 +84,8 @@ ALLOWED = {
     "POST /agent/{agent-slug}": "Agent Gateway, served from /agent, not in this spec",
     "POST /agent/{agent-slug}/.well-known/agent.json":
         "Agent Gateway discovery, served from /agent, not in this spec",
+    "POST /agent/{agent-slug}/a2a/jsonrpc":
+        "Agent Gateway A2A JSON-RPC, served from /agent, not in this spec",
 
     # SCIM is RFC 7644, with its own schema and its own document.
     "DELETE /scim/Groups/{id}": "SCIM 2.0, governed by RFC 7644",
