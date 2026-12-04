@@ -84,6 +84,8 @@ ALLOWED = {
     "POST /agent/{agent-slug}": "Agent Gateway, served from /agent, not in this spec",
     "POST /agent/{agent-slug}/.well-known/agent.json":
         "Agent Gateway discovery, served from /agent, not in this spec",
+    "POST /agent/{agent-slug}/a2a/jsonrpc":
+        "Agent Gateway A2A JSON-RPC, served from /agent, not in this spec",
 
     # SCIM is RFC 7644, with its own schema and its own document.
     "DELETE /scim/Groups/{id}": "SCIM 2.0, governed by RFC 7644",
@@ -112,14 +114,6 @@ ALLOWED = {
 # the prose. Kept as a baseline that may only shrink: a new absence fails the check, and
 # an entry that starts matching nothing also fails, so these get deleted when they land.
 KNOWN_GAPS = {
-    "POST /logs/exports": "Logs Export API absent from the spec",
-    "GET /logs/exports/field-restrictions": "Logs Export API absent from the spec",
-    "GET /logs/exports/{id}": "Logs Export API absent from the spec",
-    "GET /logs/exports/{id}/download": "Logs Export API absent from the spec",
-    "POST /logs/exports/{id}/start": "Logs Export API absent from the spec",
-    "POST /logs/exports/{id}/cancel": "Logs Export API absent from the spec",
-    "DELETE /logs/exports/{id}": "Logs Export API absent from the spec",
-
     # Only the input side is written as an endpoint. The output-guardrails path appears in
     # the same page as backticked prose, which this check does not read, so an entry for it
     # would match nothing and fail.

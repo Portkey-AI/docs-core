@@ -91,9 +91,13 @@ By default, a guardrail mapping applies to **all tools** on an MCP server. To na
 
 Create a guardrail with `target: "mcp_tools"`. Unlike LLM guardrails, `checks` and `actions` are optional at creation time — you can configure them later.
 
+<Note>
+This is an Admin API call. It goes to `api.apps.paloaltonetworks.com` and takes a Strata Cloud Manager access token, not a gateway API key. See [Authentication](/aigw/api-reference/admin-api/authentication), and [find a workspace's ID](/aigw/api-reference/admin-api/introduction#find-a-workspaces-id) for `workspace_id`.
+</Note>
+
 ```bash cURL
-curl -X POST "https://aigw.portkey.ai/v1/guardrails" \
-  -H "Authorization: Bearer $PORTKEY_API_KEY" \
+curl -X POST "https://api.apps.paloaltonetworks.com/ai_gw/v2/guardrails?workspace_id=<workspace_uuid>" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "MCP Tool Content Filter",
@@ -116,7 +120,10 @@ curl -X POST "https://aigw.portkey.ai/v1/guardrails" \
       }
     ],
     "actions": {
-      "on_fail": "deny"
+      "deny": true,
+      "async": false,
+      "on_success": { "feedback": { "value": 5, "weight": 1, "metadata": "" } },
+      "on_fail": { "feedback": { "value": -5, "weight": 1, "metadata": "" } }
     }
   }'
 ```
@@ -142,8 +149,8 @@ Attach the guardrail to one or more MCP servers. You can use either the **bulk s
 This is a declarative, idempotent operation — it replaces the full set of MCP server mappings for the guardrail.
 
 ```bash cURL
-curl -X PUT "https://aigw.portkey.ai/v1/guardrails/{guardrailId}/mcp-servers" \
-  -H "Authorization: Bearer $PORTKEY_API_KEY" \
+curl -X PUT "https://api.apps.paloaltonetworks.com/ai_gw/v2/guardrails/{guardrailId}/mcp-servers?workspace_id=<workspace_uuid>" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "mcp_servers": {
@@ -174,8 +181,8 @@ curl -X PUT "https://aigw.portkey.ai/v1/guardrails/{guardrailId}/mcp-servers" \
 Map or update a guardrail for a single MCP server:
 
 ```bash cURL
-curl -X PUT "https://aigw.portkey.ai/v1/guardrails/{guardrailId}/mcp-servers/{mcpServerId}" \
-  -H "Authorization: Bearer $PORTKEY_API_KEY" \
+curl -X PUT "https://api.apps.paloaltonetworks.com/ai_gw/v2/guardrails/{guardrailId}/mcp-servers/{mcpServerId}?workspace_id=<workspace_uuid>" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "run_on": ["input", "output"],
@@ -196,8 +203,8 @@ curl -X PUT "https://aigw.portkey.ai/v1/guardrails/{guardrailId}/mcp-servers/{mc
 List all MCP server mappings for a guardrail:
 
 ```bash cURL
-curl "https://aigw.portkey.ai/v1/guardrails/{guardrailId}/mcp-servers" \
-  -H "Authorization: Bearer $PORTKEY_API_KEY"
+curl "https://api.apps.paloaltonetworks.com/ai_gw/v2/guardrails/{guardrailId}/mcp-servers?workspace_id=<workspace_uuid>" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
 **Response:**
@@ -243,12 +250,14 @@ When a guardrail blocks an MCP tool call, the gateway returns an MCP-compliant J
 
 ## API Reference
 
+These are [Admin API](/aigw/api-reference/admin-api/introduction) operations on `https://api.apps.paloaltonetworks.com/ai_gw/v2`. Each takes a Strata Cloud Manager access token and the required `workspace_id` query parameter.
+
 ### Create Guardrail
 
 Create a new guardrail. Set `target` to `"mcp_tools"` for MCP guardrails.
 
 ```
-POST /v1/guardrails
+POST /guardrails
 ```
 
 | Field | Type | Required | Description |
@@ -265,7 +274,7 @@ POST /v1/guardrails
 Retrieve guardrails with optional filtering by target.
 
 ```
-GET /v1/guardrails
+GET /guardrails
 ```
 
 | Parameter | Type | Required | Description |
@@ -283,7 +292,7 @@ GET /v1/guardrails
 Retrieve a single guardrail by ID or slug. For `mcp_tools` target guardrails, the response includes `mcp_server_mappings`.
 
 ```
-GET /v1/guardrails/{guardrailId}
+GET /guardrails/{guardrailId}
 ```
 
 | Parameter | Type | Description |
@@ -301,7 +310,7 @@ GET /v1/guardrails/{guardrailId}
 Update a guardrail's name, checks, or actions.
 
 ```
-PUT /v1/guardrails/{guardrailId}
+PUT /guardrails/{guardrailId}
 ```
 
 | Field | Type | Description |
@@ -317,7 +326,7 @@ PUT /v1/guardrails/{guardrailId}
 Archive a guardrail. This also removes all MCP server mappings.
 
 ```
-DELETE /v1/guardrails/{guardrailId}
+DELETE /guardrails/{guardrailId}
 ```
 
 <Warning>
@@ -331,7 +340,7 @@ A guardrail cannot be deleted if it is currently used in workspace or organisati
 Declaratively sync all MCP server mappings for a guardrail. This replaces the entire set — servers not included in the request body are removed.
 
 ```
-PUT /v1/guardrails/{guardrailId}/mcp-servers
+PUT /guardrails/{guardrailId}/mcp-servers
 ```
 
 **Request Body:**
@@ -355,7 +364,7 @@ PUT /v1/guardrails/{guardrailId}/mcp-servers
 Create or update a guardrail mapping for a single MCP server.
 
 ```
-PUT /v1/guardrails/{guardrailId}/mcp-servers/{mcpServerId}
+PUT /guardrails/{guardrailId}/mcp-servers/{mcpServerId}
 ```
 
 | Field | Type | Required | Description |
@@ -370,7 +379,7 @@ PUT /v1/guardrails/{guardrailId}/mcp-servers/{mcpServerId}
 List all MCP server mappings for a guardrail.
 
 ```
-GET /v1/guardrails/{guardrailId}/mcp-servers
+GET /guardrails/{guardrailId}/mcp-servers
 ```
 
 ---
@@ -380,7 +389,7 @@ GET /v1/guardrails/{guardrailId}/mcp-servers
 | Status | Code | Description |
 |--------|------|-------------|
 | `400` | `validation_failed` | Invalid request body or parameters |
-| `401` | `unauthorized` | Missing or invalid API key |
+| `401` | `unauthorized` | Missing or invalid Strata Cloud Manager access token |
 | `403` | `forbidden` | Insufficient permissions or feature not enabled |
 | `404` | `not_found` | Guardrail, MCP server, or capability not found |
 | `500` | `server_error` | Internal server error |
