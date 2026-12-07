@@ -28,7 +28,7 @@ python3 find_unrotated_keys.py --since 2026-01-01
 
 The script writes `unrotated-keys.csv` and prints how many keys it found. Use `--output` to choose another file name, and `--base-url` to point at a self-hosted control plane.
 
-The output has the same columns as a key rotation file: Credential type, Workspace, Workspace slug, Name, ID, and Created at (UTC). To rotate what it finds, see [Rotate Credentials and API Keys](/support/rotate-credentials).
+The output has the same columns as a key rotation file: Credential type, Workspace, Workspace slug, Name, ID, and Created at (UTC). Names that start with `=`, `+`, `-`, or `@` get a leading `'` so spreadsheets don't treat them as formulas. To rotate what it finds, see [Rotate Credentials and API Keys](/support/rotate-credentials).
 
 ```python find_unrotated_keys.py
 """List Portkey API keys not rotated since a given date.
@@ -59,6 +59,14 @@ PAGE_SIZE = 100
 COLUMNS = ["Credential type", "Workspace", "Workspace slug", "Name", "ID", "Created at (UTC)"]
 TYPE_LABEL = {"organisation-service": "Admin API key", "workspace-service": "Workspace service API key",
               "workspace-user": "Workspace user API key"}
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_cell(value):
+    """Stop spreadsheets from treating a name as a formula."""
+    return "'" + value if value.startswith(FORMULA_START) else value
+
+
 TYPE_ORDER = {"Admin API key": 0, "Workspace service API key": 1, "Workspace user API key": 2}
 
 
@@ -68,7 +76,7 @@ def parse_time(value):
         return None
     value = value.replace("Z", "+00:00")
     t = datetime.fromisoformat(value) if "T" in value or " " in value else datetime.fromisoformat(value + "T00:00:00")
-    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    return t.astimezone(timezone.utc) if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 class Client:
@@ -148,7 +156,7 @@ def main():
     with open(args.output, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(COLUMNS)
-        w.writerows(rows)
+        w.writerows([r[0], safe_cell(r[1]), safe_cell(r[2]), safe_cell(r[3]), r[4], r[5]] for r in rows)
     print(f"{len(rows)} API key(s) not rotated since {since:%Y-%m-%d %H:%M:%S} UTC. Wrote {args.output}")
 
 
