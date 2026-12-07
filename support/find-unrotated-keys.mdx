@@ -1,0 +1,181 @@
+---
+title: "Find API Keys That Haven't Been Rotated"
+description: "List the Portkey API keys in an organisation that haven't been rotated since a given date, using the Admin API."
+---
+
+List the Portkey API keys in your organisation that haven't been rotated since a given date. The output is a CSV in the same format as a [key rotation file](/support/key-rotation-file). Check gateway client auth in the app; see [Gateway client auth](#gateway-client-auth).
+
+## How rotation is detected
+
+An API key (admin, workspace service, or workspace user) hasn't been rotated when its `created_at` is before the date, and its `last_rotated_at` is empty or also before the date.
+
+- Every key returned by the Admin API includes `last_rotated_at`. It is empty until the key is first rotated.
+- A key replaced by creating a new key and deleting the old one drops off the list, because the new key's `created_at` is after the date.
+- `GET /v1/api-keys` without `workspace_id` returns only admin keys. List workspace keys one workspace at a time with `?workspace_id=`, using the IDs from `GET /v1/admin/workspaces`.
+- Keys that have already expired are skipped.
+
+## Run the script
+
+**Requirements:** Python 3.8 or later, and an admin API key with these scopes: `workspaces.list`, `organisation_service_api_keys.list`, `workspace_service_api_keys.list`, `workspace_user_api_keys.list`.
+
+1. Save the script below as `find_unrotated_keys.py`.
+2. Run it with the date to check from:
+
+```sh
+export PORTKEY_API_KEY=<admin API key>
+python3 find_unrotated_keys.py --since 2026-01-01
+```
+
+The script writes `unrotated-keys.csv` and prints how many keys it found. Use `--output` to choose another file name, and `--base-url` to point at a self-hosted control plane.
+
+The output has the same columns as a key rotation file: Credential type, Workspace, Workspace slug, Name, ID, and Created at (UTC). Names that start with `=`, `+`, `-`, or `@` get a leading `'` so spreadsheets don't treat them as formulas. To rotate what it finds, see [Rotate Credentials and API Keys](/support/rotate-credentials).
+
+```python find_unrotated_keys.py
+"""List Portkey API keys not rotated since a given date.
+
+Usage:
+    export PORTKEY_API_KEY=<admin API key>
+    python3 find_unrotated_keys.py --since 2026-01-01 [--output unrotated.csv] [--base-url URL]
+
+A key is listed if it was created before --since (UTC) and last_rotated_at is empty or
+also before --since. Keys that have already expired are skipped.
+
+Needs Python 3.8+ and nothing else. The admin API key needs these scopes:
+workspaces.list, organisation_service_api_keys.list, workspace_service_api_keys.list,
+workspace_user_api_keys.list.
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+PAGE_SIZE = 100
+COLUMNS = ["Credential type", "Workspace", "Workspace slug", "Name", "ID", "Created at (UTC)"]
+TYPE_LABEL = {"organisation-service": "Admin API key", "workspace-service": "Workspace service API key",
+              "workspace-user": "Workspace user API key"}
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_cell(value):
+    """Stop spreadsheets from treating a name as a formula."""
+    return "'" + value if value.startswith(FORMULA_START) else value
+
+
+TYPE_ORDER = {"Admin API key": 0, "Workspace service API key": 1, "Workspace user API key": 2}
+
+
+def parse_time(value):
+    """Parse an API timestamp or a YYYY-MM-DD date as UTC."""
+    if not value:
+        return None
+    value = value.replace("Z", "+00:00")
+    t = datetime.fromisoformat(value) if "T" in value or " " in value else datetime.fromisoformat(value + "T00:00:00")
+    return t.astimezone(timezone.utc) if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+class Client:
+    def __init__(self, base_url, api_key):
+        self.base_url, self.api_key = base_url.rstrip("/"), api_key
+
+    def get(self, path, **params):
+        url = f"{self.base_url}{path}?{urllib.parse.urlencode(params)}"
+        req = urllib.request.Request(url, headers={
+            "x-portkey-api-key": self.api_key,
+            "User-Agent": "portkey-find-unrotated-keys/1.0",
+        })
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return json.load(r)
+            except urllib.error.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 504) and attempt < 4:
+                    time.sleep(2 ** attempt)
+                    continue
+                body = e.read().decode(errors="replace")[:300]
+                sys.exit(f"GET {path} failed with HTTP {e.code}: {body}\n"
+                         "Check that the API key is an admin key with the scopes listed at the top of this script.")
+
+    def get_all(self, path, **params):
+        """Fetch every page and check nothing was skipped."""
+        items, page = {}, 0
+        while True:
+            body = self.get(path, page_size=PAGE_SIZE, current_page=page, **params)
+            batch = body.get("data") or []
+            for item in batch:
+                items[item["id"]] = item
+            total = body.get("total")
+            if not batch or (total is not None and len(items) >= total):
+                break
+            page += 1
+        if total is not None and len(items) != total:
+            sys.exit(f"GET {path}: received {len(items)} unique items but the API reports {total}. Run again.")
+        return list(items.values())
+
+
+def main():
+    p = argparse.ArgumentParser(description="List Portkey API keys not rotated since a date.")
+    p.add_argument("--since", required=True, help="date (UTC), e.g. 2026-01-01 or 2026-01-01T00:00:00Z")
+    p.add_argument("--output", default="unrotated-keys.csv", help="CSV to write (default: unrotated-keys.csv)")
+    p.add_argument("--base-url", default="https://api.portkey.ai",
+                   help="Admin API host (default: https://api.portkey.ai)")
+    args = p.parse_args()
+
+    api_key = os.environ.get("PORTKEY_API_KEY")
+    if not api_key:
+        sys.exit("Set PORTKEY_API_KEY to an admin API key.")
+    since, now = parse_time(args.since), datetime.now(timezone.utc)
+    client = Client(args.base_url, api_key)
+    rows = []
+
+    # API keys: admin keys are listed without workspace_id; workspace keys need one call per workspace.
+    workspaces = client.get_all("/v1/admin/workspaces")
+    scopes = [(None, None)] + [(w["id"], w) for w in workspaces]
+    for ws_id, ws in scopes:
+        keys = client.get_all("/v1/api-keys", **({"workspace_id": ws_id} if ws_id else {}))
+        for k in keys:
+            if ws_id is None and k.get("type") != "organisation-service":
+                continue  # workspace keys are collected per workspace
+            expires = parse_time(k.get("expires_at"))
+            if expires and expires <= now:
+                continue
+            rotated = parse_time(k.get("last_rotated_at"))
+            if parse_time(k["created_at"]) < since and (rotated is None or rotated < since):
+                rows.append([TYPE_LABEL.get(k["type"], k["type"]), ws["name"] if ws else "",
+                             ws["slug"] if ws else "", k.get("name") or "", k["id"], k["created_at"]])
+
+    for r in rows:  # same timestamp format as the key rotation file
+        r[5] = parse_time(r[5]).strftime("%Y-%m-%d %H:%M:%S")
+    rows.sort(key=lambda r: (TYPE_ORDER[r[0]] >= 1, r[1].casefold(), r[2], TYPE_ORDER[r[0]],
+                             r[3].casefold(), r[5], r[4]))
+    with open(args.output, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(COLUMNS)
+        w.writerows([r[0], safe_cell(r[1]), safe_cell(r[2]), safe_cell(r[3]), r[4], r[5]] for r in rows)
+    print(f"{len(rows)} API key(s) not rotated since {since:%Y-%m-%d %H:%M:%S} UTC. Wrote {args.output}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+## Check without the script
+
+List admin keys, then the keys in each workspace, and compare `created_at` and `last_rotated_at` with your date:
+
+```sh
+curl -s "https://api.portkey.ai/v1/api-keys" -H "x-portkey-api-key: $PORTKEY_API_KEY"
+curl -s "https://api.portkey.ai/v1/admin/workspaces" -H "x-portkey-api-key: $PORTKEY_API_KEY"
+curl -s "https://api.portkey.ai/v1/api-keys?workspace_id=<workspace-id>" -H "x-portkey-api-key: $PORTKEY_API_KEY"
+```
+
+For large organisations, page through each list with `page_size` and `current_page` (starting at `0`) until you have `total` items.
+
+## Gateway client auth
+
+For hybrid deployments, check gateway client auth in the app. Go to **Admin Settings > Gateway Registration** and rotate the client auth for any deployment not rotated since the date. See [Rotate the gateway client auth key](/support/rotate-credentials#rotate-the-gateway-client-auth-key).
