@@ -40,6 +40,57 @@ curl -X POST https://aigw.portkey.ai/v1/audio/transcriptions \
   -F model="scribe_v1"
 ```
 
+### Word Timestamps
+
+ElevenLabs Scribe supports word timestamps. On gateway versions with verbose transcription support, request them with `response_format=verbose_json` and `timestamp_granularities[]=word`:
+
+```bash cURL
+curl --fail-with-body https://aigw.portkey.ai/v1/audio/transcriptions \
+  -H "x-portkey-provider: @YOUR_ELEVENLABS_PROVIDER_SLUG" \
+  -H "Authorization: ******" \
+  -F 'file=@recording.mp3' \
+  -F 'model=scribe_v2' \
+  -F 'response_format=verbose_json' \
+  -F 'timestamp_granularities[]=word'
+```
+
+The same request supports `scribe_v1`. Each item in `words` contains `word`, `start`, and `end`. Times are in seconds:
+
+```json
+{
+  "text": "Hello world!",
+  "language": "en",
+  "duration": 2.5,
+  "words": [
+    { "word": "Hello", "start": 0, "end": 0.5 },
+    { "word": "world!", "start": 0.6, "end": 1.2 }
+  ]
+}
+```
+
+The response can also include the existing `usage` field. `language` is the provider's language code. `duration` is the audio duration, not the end of the last spoken word. The gateway reads the uploaded file's metadata if ElevenLabs does not return the duration. If the duration or a word's timing cannot be determined, the gateway returns an error instead of incomplete timestamps.
+
+Request `word` explicitly. This adapter does not support `segment` timestamps or a mix of word and segment timestamps. Spacing and non-speech audio events are not included in the unified `words` array. The default `json` response remains text and usage, even when word timestamps are requested.
+
+#### Native Passthrough for Timestamps
+
+<Note>
+If your gateway rejects `verbose_json`, use native passthrough until it is upgraded. The restriction is in the gateway's conversion, not ElevenLabs' timestamp support.
+</Note>
+
+```bash cURL
+curl --fail-with-body https://aigw.portkey.ai/v1/speech-to-text \
+  -H "x-portkey-provider: @YOUR_ELEVENLABS_PROVIDER_SLUG" \
+  -H "Authorization: ******" \
+  -F 'file=@recording.mp3' \
+  -F 'model_id=scribe_v2' \
+  -F 'timestamps_granularity=word'
+```
+
+Native passthrough uses `model_id` and `timestamps_granularity`, not the unified parameter names. Do not send `response_format`. Your saved provider supplies the ElevenLabs API key; no custom host is needed. Let curl set the multipart content type and boundary. Do not enable response caching for this multipart passthrough request.
+
+The response uses [ElevenLabs' native schema](https://elevenlabs.io/docs/api-reference/speech-to-text/convert). Its `words` entries use `text` instead of `word` and can include `spacing`, `audio_event`, and speaker information. Use passthrough when you need those native fields or character timestamps.
+
 ## Add Provider in Model Catalog
 
 Before making requests, add ElevenLabs to your Model Catalog:
@@ -95,4 +146,3 @@ ElevenLabs offers advanced audio AI capabilities:
     Add custom metadata to track audio sources
   </Card>
 </CardGroup>
-
