@@ -42,7 +42,7 @@ curl -X POST https://aigw.portkey.ai/v1/audio/transcriptions \
 
 ### Word Timestamps
 
-ElevenLabs Scribe supports word timestamps. On gateway versions with verbose transcription support, request them with `response_format=verbose_json` and `timestamp_granularities[]=word`:
+Request word timestamps for `scribe_v1` or `scribe_v2`:
 
 ```bash cURL
 curl --fail-with-body https://aigw.portkey.ai/v1/audio/transcriptions \
@@ -54,31 +54,11 @@ curl --fail-with-body https://aigw.portkey.ai/v1/audio/transcriptions \
   -F 'timestamp_granularities[]=word'
 ```
 
-The same request supports `scribe_v1`. Each item in `words` contains `word`, `start`, and `end`. Times are in seconds:
-
-```json
-{
-  "text": "Hello world!",
-  "language": "en",
-  "duration": 2.5,
-  "words": [
-    { "word": "Hello", "start": 0, "end": 0.5 },
-    { "word": "world!", "start": 0.6, "end": 1.2 }
-  ]
-}
-```
-
-The response can also include the existing `usage` field. `language` is the provider's language code. `duration` is the audio duration, not the end of the last spoken word. The gateway reads the uploaded file's metadata if ElevenLabs does not return the duration. If the duration or a word's timing cannot be determined, the gateway returns an error instead of incomplete timestamps.
-
-If file duration cannot be read, the gateway returns HTTP 422 with code `audio_duration_unavailable`. This is a gateway conversion limit, not a transient provider failure. The provider call has already completed. Normal provider retries do not repeat this error; custom retry or fallback rules can still apply. Use native passthrough if the gateway cannot determine duration for your file.
-
-Request `word` explicitly. This adapter does not support `segment` timestamps or a mix of word and segment timestamps. Spacing and non-speech audio events are not included in the unified `words` array. The default `json` response remains text and usage, even when word timestamps are requested.
+The response includes `words[]` with `word`, `start`, and `end` in seconds. Request `word` explicitly; segment timestamps are not supported. The default `json` response does not include words.
 
 #### Native Passthrough for Timestamps
 
-<Note>
-If your gateway rejects `verbose_json`, use native passthrough until it is upgraded. The restriction is in the gateway's conversion, not ElevenLabs' timestamp support.
-</Note>
+If your gateway rejects `verbose_json` or returns `audio_duration_unavailable` (422), use native passthrough. Duration errors occur after the provider call, so avoid retrying them.
 
 ```bash cURL
 curl --fail-with-body https://aigw.portkey.ai/v1/speech-to-text \
@@ -89,9 +69,7 @@ curl --fail-with-body https://aigw.portkey.ai/v1/speech-to-text \
   -F 'timestamps_granularity=word'
 ```
 
-Native passthrough uses `model_id` and `timestamps_granularity`, not the unified parameter names. Do not send `response_format`. Your saved provider supplies the ElevenLabs API key; no custom host is needed. Let curl set the multipart content type and boundary. Do not enable response caching for this multipart passthrough request.
-
-The response uses [ElevenLabs' native schema](https://elevenlabs.io/docs/api-reference/speech-to-text/convert). Its `words` entries use `text` instead of `word` and can include `spacing`, `audio_event`, and speaker information. Use passthrough when you need those native fields or character timestamps.
+This returns [ElevenLabs' native JSON](https://elevenlabs.io/docs/api-reference/speech-to-text/convert), which uses `text` instead of `word` in `words[]`. No custom host is needed. Do not enable caching for this multipart request.
 
 ## Add Provider in Model Catalog
 
