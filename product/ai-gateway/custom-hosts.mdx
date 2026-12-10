@@ -106,7 +106,7 @@ To pin a `custom_host` (and optional `custom_headers`) on a specific Model Catal
 Portkey applies SSRF checks at two layers on **Node.js deployments**:
 
 1. **Request time** — When a `custom_host` URL is accepted, the gateway validates the hostname, port, scheme, and URL shape before the request proceeds.
-2. **Connection time** — On outbound requests, DNS resolution validates every returned IP against the same rules and pins the connection to safe addresses. This blocks DNS rebinding attacks where a hostname initially resolves to a public IP but later resolves to a private or metadata address.
+2. **Connection time** — On outbound requests, DNS resolution validates every returned IP against the same rules and pins the connection to safe addresses. This blocks DNS rebinding attacks where a hostname initially resolves to a public IP but later resolves to a private or metadata address. Requests sent straight to an IP address are checked against the same rules before the connection opens.
 
 On Cloudflare Workers, request-time validation still applies; connection-time DNS pinning is a Node.js-only hardening layer.
 
@@ -240,6 +240,8 @@ The following alternate IP representations are also blocked to prevent bypass at
 Even for trusted hostnames, Portkey blocks ports commonly used by non-HTTP internal services (SSH, databases, caches, admin APIs, etc.). Examples include `22`, `25`, `445`, `3306`, `5432`, `6379`, `6443`, `9200`, and `27017`.
 
 HTTP and HTTPS service ports (such as `80`, `443`, `8000`, `8080`, `8443`) are allowed. Ports must be between `1` and `65535`.
+
+At connection time, a blocked port can only reach public addresses. To allow a blocked port on a private host, add the exact host and port to `TRUSTED_CUSTOM_HOSTS`, in the form `<host>:<port>`. See [Entry format](#entry-format).
 
 ---
 
@@ -461,11 +463,12 @@ Each entry can be:
 | `example.com` | Exact hostname only (`example.com`) |
 | `*.example.com` | Apex domain and any subdomain (`example.com`, `api.example.com`, `v1.api.example.com`, etc.) |
 | `172.31.2.45` | Exact IP literal only |
+| `<host>:<port>` | Exact host, and also allows that [blocked port](#blocked-ports) for this host only |
 | `https://example.com:8080/path` | Normalized to `example.com` |
 
 Wildcard entries (`*.domain`) are supported in `TRUSTED_CUSTOM_HOSTS`. Subdomains are **not** inherited from a bare domain entry — `example.com` does not allow `api.example.com`. To trust subdomains, add an explicit wildcard entry such as `*.example.com`.
 
-Entries with schemes, ports, or paths are normalized automatically. Wildcard entries (`*.`) cannot target IP literals.
+Entries with schemes, ports, or paths are normalized automatically. A port is kept only when it's a blocked port on an exact entry. Wildcard entries (`*.`) cannot target IP literals or all-numeric names (such as `*.0.0.1`), and cannot allow a blocked port. Those entries are ignored.
 
 When `localhost` is trusted, subdomains ending in `.localhost` (e.g., `api.localhost`) are also allowed.
 
@@ -477,7 +480,7 @@ Cloud metadata endpoints, metadata FQDN suffixes, and wildcard DNS rebinding dom
 
 Even for trusted hosts, Portkey enforces:
 
-- **Port range** — The port must be between `1` and `65535`, and must not be on the blocked-ports list
+- **Port range** — The port must be between `1` and `65535`, and must not be on the blocked-ports list unless the exact `host:port` is in `TRUSTED_CUSTOM_HOSTS`
 - **Host-only matching** — Only the hostname or IP is checked against the allowlist, not the full URL
 - **IP literals are exact-match only** — Trusting `127.0.0.1` does not unlock `x.127.0.0.1`
 - **Subdomains require a wildcard** — Trusting `example.com` does not unlock `api.example.com`; add `*.example.com` to cover subdomains
