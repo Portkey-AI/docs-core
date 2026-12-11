@@ -1,0 +1,112 @@
+---
+title: "Log Level"
+sidebarTitle: "Log Level"
+description: "Control how much the Gateway writes to its logs with the LOG_LEVEL environment variable."
+---
+
+The `LOG_LEVEL` environment variable sets how much the Gateway writes to its logs, including the MCP Gateway. It is optional.
+
+---
+
+## Set the log level
+
+Set the variable on the Gateway service. It is read once at startup, so running containers must be restarted to pick up a change.
+
+<Tabs>
+  <Tab title="Helm (EKS, AKS, GKE)">
+    Add the variable under `environment.data` in `values.yaml`:
+
+    ```yaml
+    environment:
+      data:
+        LOG_LEVEL: "warn"
+    ```
+
+    Apply the change and restart the Gateway pods:
+
+    ```sh
+    helm upgrade --install portkey-ai portkey-ai/gateway -f ./values.yaml -n $namespace
+    kubectl rollout restart deployment -n $namespace
+    ```
+  </Tab>
+  <Tab title="Terraform (ECS, ACA)">
+    Add the variable to the `gateway` map in `environment_variables`:
+
+    ```hcl
+    environment_variables = {
+      gateway = {
+        # ...your existing variables
+        LOG_LEVEL = "warn"
+      }
+    }
+    ```
+
+    Then run `terraform apply`. This rolls out a new task definition (ECS) or revision (ACA) with the updated environment.
+  </Tab>
+  <Tab title="Docker">
+    Pass the variable with `-e` when you start the container:
+
+    ```bash
+    docker run -e LOG_LEVEL=warn ...
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Accepted values
+
+The value is not case-sensitive. A level logs messages at that severity and everything more severe.
+
+| Value | What is logged |
+|:------|:---------------|
+| `trace` | Everything, including the most detailed diagnostics |
+| `debug` | Diagnostic messages and everything above |
+| `info` | Informational messages, warnings and errors |
+| `warn` | Warnings and errors |
+| `error` | Errors only |
+| `off` | No log messages, not even errors. See [What the log level does not control](#what-the-log-level-does-not-control) |
+
+<Info>
+The MCP Gateway has no separate `trace` level, so `trace` behaves like `debug` there.
+</Info>
+
+---
+
+## Defaults
+
+If `LOG_LEVEL` is not set, or is empty, each component uses its own default. If it is set to a value that is not in the table above, the Gateway keeps running, prints a warning at startup, and falls back as shown below. Each logger warns separately, so you may see more than one warning.
+
+| Component | Not set | Unrecognised value |
+|:----------|:--------|:-------------------|
+| Gateway | `info` | `info` |
+| MCP Gateway | `error` when `NODE_ENV` is `production`, otherwise `info` | `error` |
+
+---
+
+## What the log level does not control
+
+<Note>
+A few startup messages are printed regardless of `LOG_LEVEL`, so `off` does not silence the whole process.
+</Note>
+
+---
+
+## Upgrade note
+
+<Note>
+**Applies from: Gateway 2.36.0.** Before 2.36.0, some Gateway logs were always written at `info` and others were off by default, so `LOG_LEVEL` did not control all of them. From 2.36.0, `LOG_LEVEL` applies to all of them, and the Gateway logs at `info` when it is not set. If you want less output after upgrading, set `LOG_LEVEL` to `warn` or `error`.
+</Note>
+
+---
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Performance Improvements" icon="bolt" href="/self-hosting/major-performance-improvements">
+    What changes in recent Gateway releases and what to check before upgrading
+  </Card>
+  <Card title="Prometheus Metrics" icon="chart-line" href="/self-hosting/prometheus-metrics">
+    Monitor the Gateway with the metrics it exposes
+  </Card>
+</CardGroup>
