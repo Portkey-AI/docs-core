@@ -1,0 +1,131 @@
+---
+title: "API Key IP Allowlist"
+sidebarTitle: "API Key IP Allowlist"
+description: "Restrict Admin API keys so they can only be used from the IP addresses or CIDR ranges you specify."
+---
+
+## Overview
+
+An **IP allowlist** limits where an API key can be used from. You list the IP addresses or CIDR ranges you trust, and requests that use the key from any other address are rejected.
+
+Use it to make sure that even if an Admin API key leaks, it can only be used from your own networks, such as CI runners, VPN egress IPs or office ranges.
+
+<Info>
+  IP allowlists are supported only on **Admin API keys** (organisation service keys). Workspace API keys and user API keys can't have an allowlist.
+</Info>
+
+## Where the Allowlist Applies
+
+The allowlist is enforced only on **control plane / management plane** calls, meaning the [Admin API](/api-reference/admin-api/introduction) requests that manage your organisation, such as workspaces, users, API keys, configs and providers.
+
+It isn't enforced on **data plane** calls through the AI Gateway, such as `/v1/chat/completions`. Gateway requests made with the key aren't restricted by the allowlist.
+
+| Call type | Example | Allowlist enforced |
+|:----------|:--------|:-------------------|
+| Control plane / management plane | `POST /v1/api-keys/organisation/service`, `GET /v1/workspaces` | Yes |
+| Data plane (AI Gateway) | `POST /v1/chat/completions` | No |
+
+## Entry Format
+
+Each entry is either a single IP address or a CIDR range. IPv4 and IPv6 are both supported.
+
+| Entry | Matches |
+|:------|:--------|
+| `203.0.113.10` | The IPv4 address `203.0.113.10` only |
+| `203.0.113.0/24` | Any address from `203.0.113.0` to `203.0.113.255` |
+| `2001:db8::1` | The IPv6 address `2001:db8::1` only |
+| `2001:db8::/32` | Any address in the `2001:db8::/32` range |
+
+A few rules to keep in mind:
+
+- **Up to 100 entries** per key.
+- **IPv4 addresses use the standard four-part form**, such as `10.0.0.1`. Shortened or hex forms like `127.1` or `0x7f.0.0.1` are rejected.
+- **IPv6 zone IDs and IPv4-mapped addresses are rejected**, such as `fe80::1%eth0` or `::ffff:10.0.0.1`. Use the plain IPv4 address instead.
+- **Prefix lengths** go from `0` to `32` for IPv4 and `0` to `128` for IPv6.
+- **Entries are normalised.** Duplicates are removed, and a single-host range like `10.0.0.1/32` is stored as `10.0.0.1`.
+- **IPv4 and IPv6 are matched separately.** An IPv4 client only matches IPv4 entries, and an IPv6 client only matches IPv6 entries. If your clients can connect over both, add both ranges.
+
+## Managing the Allowlist
+
+The allowlist is the `allowed_ips` field on the API key. Set it when you create the key, or change it later.
+
+### Create a Restricted Key
+
+```sh
+curl -X POST https://api.portkey.ai/v1/api-keys/organisation/service \
+  -H "x-portkey-api-key: $PORTKEY_ADMIN_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "ci-admin-key",
+    "scopes": ["workspaces.list", "workspaces.read"],
+    "allowed_ips": ["203.0.113.0/24", "198.51.100.7"]
+  }'
+```
+
+### Update or Remove the Allowlist
+
+```sh
+curl -X PUT https://api.portkey.ai/v1/api-keys/{api_key_id} \
+  -H "x-portkey-api-key: $PORTKEY_ADMIN_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "allowed_ips": ["203.0.113.0/24"]
+  }'
+```
+
+| `allowed_ips` value | Effect |
+|:--------------------|:-------|
+| Not included | The allowlist stays as it is |
+| An array of entries | Replaces the current allowlist |
+| `null` | Removes the restriction, so the key works from any IP |
+
+<Warning>
+  Make sure the IP you're calling from is on the new list before you update the allowlist of the key you're using. Otherwise you lock yourself out, and another Admin API key or the dashboard is needed to fix it.
+</Warning>
+
+### View the Allowlist
+
+The [retrieve](/api-reference/admin-api/control-plane/api-keys/retrieve-an-api-key) and [list](/api-reference/admin-api/control-plane/api-keys/list-api-keys) API key endpoints return `allowed_ips`. Its value is `null` when the key has no restriction.
+
+## How Requests Are Checked
+
+- A key without an allowlist can be used from any IP.
+- A key with an allowlist is accepted only if the caller's IP matches at least one entry.
+- If the caller's IP can't be determined, the request is rejected.
+- The caller's IP is taken from the network edge in front of Portkey, not from headers the client sends, so setting `X-Forwarded-For` or similar headers yourself has no effect.
+
+<Note>
+  On self-hosted deployments, the caller's IP comes from the `x-real-ip` header set by the frontend proxy. If your load balancer passes the client IP in a different header, set `TRUSTED_CLIENT_IP_HEADER` to that header's name.
+</Note>
+
+## Error Messages
+
+A request from an IP that isn't on the allowlist fails with a `403` error:
+
+```text
+API key is not allowed from this IP address
+```
+
+Saving an invalid allowlist fails with a `400` error in the form `Validation failed: allowed_ips: <reason>`:
+
+| Error | Cause |
+|:------|:------|
+| `Invalid IP address or CIDR range: <entry>` | An entry isn't a valid IP address or CIDR range |
+| `allowed_ips supports at most 100 entries` | The list has more than 100 entries |
+| `allowed_ips must be a non-empty array or null` | The value is an empty array or isn't an array. Use `null` to remove the restriction |
+| `allowed_ips is only supported on organisation service API keys` | The key isn't an Admin API key |
+
+## Audit Logs
+
+Every rejected request is recorded in your organisation's [audit logs](/product/enterprise-offering/audit-logs) as an `ip_allowlist_denied` event. The entry includes the caller's IP, the API key ID, the masked key and the allowlist that was checked.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="API Keys (AuthN and AuthZ)" icon="key" href="/product/enterprise-offering/org-management/api-keys-authn-and-authz">
+    Learn about Admin and Workspace API keys and their scopes.
+  </Card>
+  <Card title="API Key Rotation" icon="rotate" href="/product/enterprise-offering/org-management/api-key-rotation">
+    Replace API key secrets without downtime.
+  </Card>
+</CardGroup>
