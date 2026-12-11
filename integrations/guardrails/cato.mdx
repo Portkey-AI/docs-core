@@ -3,7 +3,7 @@ title: "Cato Networks"
 description: "Cato Networks AI security inspects LLM prompts and responses for threats, with monitor, anonymize, or block actions."
 ---
 
-[Cato Networks](https://www.catonetworks.com/) checks LLM prompts and responses for threats and sensitive data.
+[Cato Networks](https://www.catonetworks.com/) provides AI security inspection for LLM traffic via the analyze API.
 
 <Note>
 Requires Backend `v1.17.0+`.
@@ -15,23 +15,24 @@ Requires Backend `v1.17.0+`.
 
 * Navigate to `Admin Settings` → `Plugins`
 * Edit the **Cato Networks** integration
-* Add your **API Key** (`apiKey`, required)
-* Add the **API Base URL** (`apiBase`, optional). Default: `https://api.aisec.catonetworks.com`
+* Add your Cato API credentials per your Cato deployment
+  * **API Key** (`apiKey`, required)
+  * **API Base URL** (`apiBase`, optional). Default: `https://api.aisec.catonetworks.com`
 
 ### 2. Add Cato Guardrail Check
 
 * Navigate to `Guardrails` → `Create`
 * Search for **"Cato Networks Guardrail"** and click `Add`
 * Configure:
+  * **User Email** (optional): Set the `x-cato-user-email` request header for policy enforcement and audit.
   * **Application Name** (`appName`, optional): Identifies your application in Cato.
-  * **Timeout** (`timeout`, default `5000` ms): Maximum time to wait for a check.
+  * **Timeout** (`timeout`, default `5000` ms)
+  * **Session ID** (optional): Set the `x-cato-session-id` request header.
 * Set guardrail actions and create the guardrail
 
 | Check Name | Description | Parameters | Supported Hooks |
 |------------|-------------|------------|-----------------|
-| Cato Networks Guardrail | Checks prompts and responses; can monitor, anonymize, or block | `appName`, `timeout` | `beforeRequestHook`, `afterRequestHook` |
-
-Optionally, include user or session information with the `x-cato-user-email` or `x-cato-session-id` request header.
+| Cato Networks Guardrail | Inspects content via Cato analyze API; can monitor, anonymize, or block | `appName`, `timeout` | `beforeRequestHook`, `afterRequestHook` |
 
 ### 3. Attach to a Config
 
@@ -46,7 +47,7 @@ See [Configs](/product/ai-gateway/configs) for usage with SDKs and the gateway.
 
 ## When Cato Blocks a Request
 
-When Cato returns a block action, the check fails. For synchronous, non-streaming requests (`async=false`), the response includes the block reason in the check's `data`:
+If Cato returns a block action, the check fails. With synchronous guardrails (`async=false`) on non-streaming requests, the reason is in the `data` field of the check. Input checks are in `hook_results.before_request_hooks[].checks[].data`. Output checks are in `hook_results.after_request_hooks[].checks[].data`.
 
 ```json
 {
@@ -55,9 +56,9 @@ When Cato returns a block action, the check fails. For synchronous, non-streamin
 }
 ```
 
-Find this object under `hook_results.before_request_hooks[].checks[].data` for input checks or `hook_results.after_request_hooks[].checks[].data` for output checks.
-
-`explanation` contains Cato's message, or `Blocked by Cato Networks policy` if the message is missing or blank. Monitor and anonymize actions return `data: null`.
+* `action` is always `block`.
+* `explanation` is the message from Cato. If the message is missing or blank, it is `Blocked by Cato Networks policy`.
+* For monitor and anonymize actions, `data` is `null`.
 
 To deny requests when a check fails, set `async=false` and `deny=true`. See [execution modes](/product/guardrails/capabilities#sync-vs-async) and [streaming behavior](/product/guardrails/capabilities#streaming).
 
