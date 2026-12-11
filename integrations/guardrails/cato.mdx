@@ -3,7 +3,7 @@ title: "Cato Networks"
 description: "Cato Networks AI security inspects LLM prompts and responses for threats, with monitor, anonymize, or block actions."
 ---
 
-[Cato Networks](https://www.catonetworks.com/) provides AI security inspection for LLM traffic via the analyze API.
+[Cato Networks](https://www.catonetworks.com/) checks LLM prompts and responses for threats and sensitive data.
 
 <Note>
 Requires Backend `v1.17.0+`.
@@ -23,15 +23,15 @@ Requires Backend `v1.17.0+`.
 * Navigate to `Guardrails` → `Create`
 * Search for **"Cato Networks Guardrail"** and click `Add`
 * Configure:
-  * **Application Name** (`appName`, optional) — sent to Cato as `x-cato-gateway-key-alias`, for tracking
-  * **Timeout** (`timeout`, default `5000` ms)
+  * **Application Name** (`appName`, optional): Identifies your application in Cato.
+  * **Timeout** (`timeout`, default `5000` ms): Maximum time to wait for a check.
 * Set guardrail actions and create the guardrail
 
 | Check Name | Description | Parameters | Supported Hooks |
 |------------|-------------|------------|-----------------|
-| Cato Networks Guardrail | Inspects content via Cato analyze API; can monitor, anonymize, or block | `appName`, `timeout` | `beforeRequestHook`, `afterRequestHook` |
+| Cato Networks Guardrail | Checks prompts and responses; can monitor, anonymize, or block | `appName`, `timeout` | `beforeRequestHook`, `afterRequestHook` |
 
-To pass a user email or session ID to Cato, send the `x-cato-user-email` or `x-cato-session-id` header on your request. Portkey forwards them to Cato. The `userEmail` and `keyAlias` parameters from earlier versions are no longer read.
+Optionally, include user or session information with the `x-cato-user-email` or `x-cato-session-id` request header.
 
 ### 3. Attach to a Config
 
@@ -46,7 +46,7 @@ See [Configs](/product/ai-gateway/configs) for usage with SDKs and the gateway.
 
 ## When Cato Blocks a Request
 
-If Cato returns a block action, the check fails. With synchronous guardrails (`async=false`), the reason is in the `data` field of the check. Input checks are in `hook_results.before_request_hooks[].checks[].data`. Output checks are in `hook_results.after_request_hooks[].checks[].data`.
+When Cato returns a block action, the check fails. For synchronous, non-streaming requests (`async=false`), the response includes the block reason in the check's `data`:
 
 ```json
 {
@@ -55,11 +55,11 @@ If Cato returns a block action, the check fails. With synchronous guardrails (`a
 }
 ```
 
-* `action` is always `block`.
-* `explanation` is the message from Cato. If Cato sends no message, it is `Blocked by Cato Networks policy`.
-* For monitor and anonymize actions, `data` is `null`.
+Find this object under `hook_results.before_request_hooks[].checks[].data` for input checks or `hook_results.after_request_hooks[].checks[].data` for output checks.
 
-With `async=false` and `deny=true`, a failed check returns `446`. Async guardrails (the default) only log the result. Output guardrails on a streaming request run after the stream ends, so they cannot block it. To see `hook_results` in a stream, set `x-portkey-strict-open-ai-compliance: false`. See [Streaming](/product/guardrails/capabilities#streaming). See [Guardrails](/product/guardrails) and [Sync vs. Async](/product/guardrails/capabilities#sync-vs-async).
+`explanation` contains Cato's message, or `Blocked by Cato Networks policy` if the message is missing or blank. Monitor and anonymize actions return `data: null`.
+
+To deny requests when a check fails, set `async=false` and `deny=true`. See [execution modes](/product/guardrails/capabilities#sync-vs-async) and [streaming behavior](/product/guardrails/capabilities#streaming).
 
 
 import PrismaAirsCta from "/snippets/prisma-airs-cta.mdx";
