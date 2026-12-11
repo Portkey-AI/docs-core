@@ -4,7 +4,7 @@ sidebarTitle: "Log Level"
 description: "Control how much the Gateway writes to its logs with the LOG_LEVEL environment variable."
 ---
 
-The `LOG_LEVEL` environment variable sets how much the Gateway writes to its logs. It is optional, and it applies to the Gateway's request-handling logger, the MCP Gateway logger, and the Rust components, so one setting controls all three.
+The `LOG_LEVEL` environment variable sets how much the Gateway writes to its logs, including the MCP Gateway. It is optional.
 
 ---
 
@@ -24,7 +24,14 @@ environment:
     LOG_LEVEL: "warn"
 ```
 
-`LOG_LEVEL` is read once at startup, so changing it needs a restart.
+Apply the change and restart the Gateway pods:
+
+```sh
+helm upgrade --install portkey-ai portkey-ai/gateway -f ./values.yaml -n $namespace
+kubectl rollout restart deployment -n $namespace
+```
+
+`LOG_LEVEL` is read once at startup, so a running Gateway must be restarted to pick up a change.
 
 ---
 
@@ -35,36 +42,52 @@ The value is not case-sensitive. A level logs messages at that severity and ever
 | Value | What is logged |
 |:------|:---------------|
 | `trace` | Everything, including the most detailed diagnostics |
-| `debug` | Diagnostic messages, informational messages, warnings and errors |
+| `debug` | Diagnostic messages and everything above |
 | `info` | Informational messages, warnings and errors |
 | `warn` | Warnings and errors |
 | `error` | Errors only |
-| `off` | Nothing, not even errors |
+| `off` | No log messages, not even errors. See [What the log level does not control](#what-the-log-level-does-not-control) |
 
 <Info>
-The MCP Gateway logger has no separate `trace` level, so `trace` behaves like `debug` there.
+The MCP Gateway has no separate `trace` level, so `trace` behaves like `debug` there.
 </Info>
 
 ---
 
 ## Defaults
 
-If `LOG_LEVEL` is not set, or is empty, each component uses its own default. If it is set to a value that is not in the table above, the Gateway keeps running, prints one warning at startup, and falls back as shown below.
+If `LOG_LEVEL` is not set, or is empty, each component uses its own default. If it is set to a value that is not in the table above, the Gateway keeps running, prints a warning at startup, and falls back as shown below. Each logger warns separately, so you may see more than one warning.
 
 | Component | Not set | Unrecognised value |
 |:----------|:--------|:-------------------|
-| Gateway (request handling) | `info` | `info` |
-| MCP Gateway | `error` in production, `info` otherwise | `error` |
-| Rust components | `info` | `info` |
+| Gateway | `info` | `info` |
+| MCP Gateway | `error` when `NODE_ENV` is `production`, otherwise `info` | `error` |
 
 ---
 
-## What `LOG_LEVEL` does not control
+## What the log level does not control
 
+<Note>
 A few startup messages are printed regardless of `LOG_LEVEL`, so `off` does not silence the whole process.
+</Note>
 
 ---
 
 ## Upgrade note
 
-Earlier releases handled `LOG_LEVEL` differently: the Gateway's request-handling logger ignored it and always logged at `info`, and the Rust components logged nothing unless `LOG_LEVEL` was set. Now all three components follow `LOG_LEVEL`, and the Rust components log at `info` when it is not set. If you want less output after upgrading, set `LOG_LEVEL` to `warn` or `error`.
+<Note>
+**Applies from: Gateway 2.36.0.** Before 2.36.0, some Gateway logs were always written at `info` and others were off by default, so `LOG_LEVEL` did not control all of them. From 2.36.0, `LOG_LEVEL` applies to all of them, and the Gateway logs at `info` when it is not set. If you want less output after upgrading, set `LOG_LEVEL` to `warn` or `error`.
+</Note>
+
+---
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Performance Improvements" icon="bolt" href="/self-hosting/major-performance-improvements">
+    What changes in recent Gateway releases and what to check before upgrading
+  </Card>
+  <Card title="Prometheus Metrics" icon="chart-line" href="/self-hosting/prometheus-metrics">
+    Monitor the Gateway with the metrics it exposes
+  </Card>
+</CardGroup>
