@@ -59,7 +59,7 @@ flowchart LR
 | **Dashboard** | Web interface for managing configurations, viewing logs, monitoring analytics, and administering the deployment. All Dashboard requests pass through the SCM API Gateway before reaching the Backend. |
 | **MySQL** | Relational database exclusively owned by the Backend. Stores organisations, workspaces, API keys, routing configurations, guardrail definitions, virtual keys, licensing entitlements, and tenant-to-organisation mappings. The AI Gateway never connects to MySQL directly. |
 | **ClickHouse** | Analytical database with split write ownership. The AI Gateway writes request metrics and guardrail execution results. The Backend writes management plane audit logs. The Backend reads all data to serve the analytics UI. |
-| **Redis** | In-memory cache serving the AI Gateway on every request. Caches authentication context, API key details, routing configurations, virtual keys, and guardrail definitions. Also stores rate limit counters, circuit breaker state, and semantic cache entries. |
+| **Redis** | In-memory cache serving the AI Gateway on every request. Caches authentication context, API key details, routing configurations, virtual keys, and guardrail definitions. Also stores rate limit counters, circuit breaker state, and LLM response cache entries. |
 | **Blob Store** | Object storage holding the complete request and response body for every LLM call. The AI Gateway writes to it directly and asynchronously; the Backend reads from it when a user opens a log detail view. |
 
 ## Identity and authentication
@@ -185,7 +185,7 @@ control.
 | **MySQL** | Backend only | Backend only | Organisation config, workspaces, API keys, routing configs, guardrails, virtual keys, tenant-to-organisation mappings, licensing entitlements |
 | **ClickHouse** | AI Gateway (metrics, guardrail results, feedback) and Backend (audit logs) | Backend (analytics UI, log list, audit log views) | Per-request analytics, guardrail execution outcomes, user feedback scores, management plane change history |
 | **Blob Store** | AI Gateway (async, post-response) | Backend (log detail view only, via pointer from ClickHouse) | Full request and response payloads for every LLM call |
-| **Redis** | AI Gateway (post-cache-miss population, rate limit counters, circuit breaker state) and Backend (cache invalidation on config mutations) | AI Gateway (hot path lookup on every request) | Auth context, routing configs, rate limit counters, circuit breaker state, semantic cache entries |
+| **Redis** | AI Gateway (post-cache-miss population, rate limit counters, circuit breaker state) and Backend (cache invalidation on config mutations) | AI Gateway (hot path lookup on every request) | Auth context, routing configs, rate limit counters, circuit breaker state, LLM response cache entries |
 
 ### ClickHouse split ownership
 
@@ -210,7 +210,7 @@ which the gateway avoids a synchronous Backend call on every request.
 - Routing configurations, guardrail definitions, and virtual key credentials
 - Rate limit counters, tracked as atomic per-key and per-organisation windows
 - Circuit breaker state, tracking per-provider failure and recovery status
-- Semantic cache entries for prompt similarity matching
+- LLM response cache entries (exact-match)
 
 **What the Backend does:**
 
