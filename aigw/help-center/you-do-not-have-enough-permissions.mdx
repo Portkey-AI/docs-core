@@ -264,16 +264,18 @@ Ensure you are authenticating with a Strata Cloud Manager access token (not a ga
 
 <Tabs>
   <Tab title="Viewing & exporting">
-    | Operation | Required scope | Required key type |
+    In the Strata Cloud Manager UI, access to logs, analytics, exports, and audit logs is governed by your SCM role. Programmatic audit log and management queries use the Admin API with a Strata Cloud Manager access token (see [Admin API Authentication](/aigw/api-reference/admin-api/authentication)), not a gateway API key.
+
+    | Operation | Required scope (gateway keys) | Notes |
     |:---|:---|:---|
-    | View analytics | `analytics.view` | Workspace or Admin |
-    | View log details | `logs.view` | Workspace or Admin |
-    | List logs | `logs.list` | Workspace or Admin |
-    | Export logs | `logs.export` | Workspace or Admin |
-    | List audit logs | `audit_logs.list` | **Admin API key only** |
+    | View analytics | `analytics.view` | Workspace UI / gateway key |
+    | View log details | `logs.view` | Workspace UI / gateway key |
+    | List logs | `logs.list` | Workspace UI / gateway key |
+    | Export logs | `logs.export` | Workspace UI / gateway key |
+    | List audit logs | — | Admin API: requires a **Strata Cloud Manager access token** |
 
     <Warning>
-    **Audit logs** require an **Admin API key**. Workspace keys can't access audit logs regardless of scopes. Ensure the Admin key has `audit_logs.list` enabled.
+    **Audit logs** are an Admin API operation and require a **Strata Cloud Manager access token** issued to a service account with audit-log permissions, not a gateway API key.
     </Warning>
   </Tab>
 
@@ -297,31 +299,9 @@ Ensure you are authenticating with a Strata Cloud Manager access token (not a ga
 
 ## MCP servers and integrations
 
-<Tabs>
-  <Tab title="MCP servers (workspace)">
-    | Operation | Required scope |
-    |:---|:---|
-    | Create | `mcp_servers.create` |
-    | Read | `mcp_servers.read` |
-    | Update | `mcp_servers.update` |
-    | Delete | `mcp_servers.delete` |
-    | List | `mcp_servers.list` |
-  </Tab>
+Managing MCP servers (`/ai_gw/v2/mcp-servers`) and MCP integrations (`/ai_gw/admin/v2/mcp-integrations`) is an **Admin API** operation. Authenticate with a **Strata Cloud Manager access token** issued to a service account with the required role in **System Settings > Identity & Access**, and pass the `workspace_id` UUID query parameter for workspace-scoped `/ai_gw/v2` calls. Sending a gateway API key returns `401`. See [Admin API Authentication](/aigw/api-reference/admin-api/authentication).
 
-  <Tab title="MCP integrations">
-    | Operation | Org-level scope | Workspace-level scope |
-    |:---|:---|:---|
-    | List | `organisation_mcp_integrations.list` | `workspace_mcp_integrations.list` |
-    | Read | `organisation_mcp_integrations.read` | `workspace_mcp_integrations.read` |
-    | Create | `organisation_mcp_integrations.create` | `workspace_mcp_integrations.create` |
-    | Update | `organisation_mcp_integrations.update` | `workspace_mcp_integrations.update` |
-    | Delete | `organisation_mcp_integrations.delete` | `workspace_mcp_integrations.delete` |
-
-    <Note>
-    Org-level MCP integration management requires an **Admin API key** with Org Owner/Admin role.
-    </Note>
-  </Tab>
-</Tabs>
+Invoking MCP tools at runtime (`/m/.../mcp`) is a data-plane operation and uses a Workspace gateway API key with the `mcp.invoke` scope.
 
 ---
 
@@ -330,14 +310,13 @@ Ensure you are authenticating with a Strata Cloud Manager access token (not a ga
 If none of the above scenarios match, work through these checks:
 
 <AccordionGroup>
-  <Accordion title="1. Verify API key type" icon="key">
-    | Task | Required key |
+  <Accordion title="1. Verify credential type" icon="key">
+    | Task | Required credential |
     |:---|:---|
     | Playground / UI test features | Workspace **User** API key |
-    | Completions from code/SDK | Workspace API key (User or Service) |
-    | Org settings, users, workspaces | **Admin** API key |
-    | Workspace resources (configs, prompts, etc.) | Workspace API key, or Admin API key with `workspace_id` |
-    | Audit logs | **Admin** API key |
+    | Completions & MCP invocation from code/SDK | Workspace API key (User or Service) |
+    | Admin API — org settings, users, workspaces, integrations, audit logs | **Strata Cloud Manager access token** |
+    | Admin API — workspace resources (configs, prompts, providers, MCP servers) | **Strata Cloud Manager access token** + `workspace_id` UUID query param |
   </Accordion>
 
   <Accordion title="2. Check permission scopes" icon="shield">
@@ -366,7 +345,7 @@ If none of the above scenarios match, work through these checks:
 </AccordionGroup>
 
 <Warning>
-**Wrong workspace can look like a permission error.** Many endpoints return AB03 when a resource (config, provider, prompt, API key) doesn't exist in the workspace. The fix isn't changing scopes — it's using the correct workspace. Verify the resource exists in the correct workspace, or use an Admin API key with the `workspace_id` parameter.
+**Wrong workspace can look like a permission error.** Many endpoints return AB03 or 404 when a resource (config, provider, prompt, API key) doesn't exist in the workspace. The fix isn't changing scopes — it's targeting the right workspace. Verify the resource exists in the expected workspace, and for Admin API calls pass the correct `workspace_id` UUID query parameter with your Strata Cloud Manager access token.
 </Warning>
 
 <Note>
