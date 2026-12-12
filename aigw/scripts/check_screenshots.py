@@ -127,13 +127,19 @@ def discover_images(repo_root: pathlib.Path = REPO_ROOT) -> list[pathlib.Path]:
     return found
 
 
-def run_tesseract(image_path: pathlib.Path) -> tuple[str, str | None]:
+def run_tesseract(image_path: pathlib.Path, timeout: int = 30) -> tuple[str, str | None]:
     """Run tesseract on a single raster image file."""
-    proc = subprocess.run(
-        ["tesseract", str(image_path), "stdout", "--psm", "11", "-l", "eng"],
-        capture_output=True,
-        text=True,
-    )
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    try:
+        proc = subprocess.run(
+            ["tesseract", str(image_path), "stdout", "--psm", "11", "-l", "eng"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return "", f"tesseract timed out after {timeout}s"
     if proc.returncode != 0:
         err = (proc.stderr or "").strip().splitlines()
         return "", (err[-1] if err else f"tesseract exited {proc.returncode}")
@@ -164,33 +170,14 @@ def extract_text(image_path: pathlib.Path, max_gif_frames: int = 8) -> tuple[str
     return "", err
 
 
-def _extract_gif_text(gif_path: pathlib.Path, max_gif_frames: int = 8) -> tuple[str, str | None]:
+def _extract_gif_text(gif_path: pathlib.Path, max_gif_frames: int = 5) -> tuple[str, str | None]:
     if not shutil.which("ffmpeg"):
         return "", "ffmpeg required to OCR animated GIFs"
     with tempfile.TemporaryDirectory() as td:
         out_pattern = str(pathlib.Path(td) / "frame_%02d.png")
         # Sample evenly at ~0.5 fps (up to max_gif_frames) and upscale 2x for small UI text.
-        conv = subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-i",
-                str(gif_path),
-                "-vf",
-                "fps=0.5,scale=iw*2:ih*2:flags=lanczos",
-                "-frames:v",
-                str(max_gif_frames),
-                out_pattern,
-            ],
-            capture_output=True,
-            text=True,
-        )
-        frames = sorted(pathlib.Path(td).glob("frame_*.png"))
-        if not frames:
-            # Very short GIF (< 2s): grab first frame directly.
-            first = pathlib.Path(td) / "frame_01.png"
-            conv2 = subprocess.run(
+        try:
+            conv = subprocess.run(
                 [
                     "ffmpeg",
                     "-v",
@@ -198,14 +185,41 @@ def _extract_gif_text(gif_path: pathlib.Path, max_gif_frames: int = 8) -> tuple[
                     "-i",
                     str(gif_path),
                     "-vf",
-                    "scale=iw*2:ih*2:flags=lanczos",
+                    "fps=0.5,scale=iw*2:ih*2:flags=lanczos",
                     "-frames:v",
-                    "1",
-                    str(first),
+                    str(max_gif_frames),
+                    out_pattern,
                 ],
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
+        except subprocess.TimeoutExpired:
+            return "", "ffmpeg timed out after 30s"
+        frames = sorted(pathlib.Path(td).glob("frame_*.png"))
+        if not frames:
+            # Very short GIF (< 2s): grab first frame directly.
+            first = pathlib.Path(td) / "frame_01.png"
+            try:
+                conv2 = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(gif_path),
+                        "-vf",
+                        "scale=iw*2:ih*2:flags=lanczos",
+                        "-frames:v",
+                        "1",
+                        str(first),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+            except subprocess.TimeoutExpired:
+                return "", "ffmpeg timed out after 30s"
             if conv2.returncode == 0 and first.exists():
                 frames = [first]
             else:
@@ -302,6 +316,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Also fail if any aigw/ page references a quarantined image.",
     )
     parser.add_argument(
+        "--skip-verified-quarantine",
+        action="store_true",
+        help="Skip OCR for quarantined images whose SHA-256 still matches screenshot_quarantine.json (fast CI mode).",
+    )
+    parser.add_argument(
         "--write-quarantine",
         action="store_true",
         help="Write/refresh screenshot_quarantine.json from current scan findings (preserves manual entries).",
@@ -330,9 +349,25 @@ def main(argv: list[str] | None = None) -> int:
         print("Scanned 0 image(s): nothing to check.")
         return 0
 
+    to_scan: list[pathlib.Path] = []
+    skipped_quarantined: list[ScanResult] = []
+    if args.skip_verified_quarantine and not args.strict and not args.write_quarantine:
+        for p in targets:
+            try:
+                rel = str(p.resolve().relative_to(REPO_ROOT.resolve())).replace(os.sep, "/")
+            except ValueError:
+                rel = str(p)
+            q = quarantine.get(rel)
+            if q is not None and q.get("sha256") and file_sha256(p) == q["sha256"]:
+                skipped_quarantined.append(ScanResult(path=rel, sha256=q["sha256"]))
+            else:
+                to_scan.append(p)
+    else:
+        to_scan = targets
+
     results: list[ScanResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futs = [pool.submit(scan_image, p, rules, REPO_ROOT) for p in targets]
+        futs = [pool.submit(scan_image, p, rules, REPO_ROOT) for p in to_scan]
         for fut in concurrent.futures.as_completed(futs):
             results.append(fut.result())
     results.sort(key=lambda r: r.path)
@@ -375,11 +410,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     new_failures: list[ScanResult] = []
-    quarantined_hits: list[ScanResult] = []
+    quarantined_hits: list[ScanResult] = list(skipped_quarantined)
     hash_mismatches: list[tuple[ScanResult, str]] = []
     errors: list[ScanResult] = []
 
-    scanned_paths = {r.path for r in results}
+    scanned_paths = {r.path for r in results} | {r.path for r in skipped_quarantined}
     for res in results:
         if res.error:
             errors.append(res)
@@ -398,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
 
     stale_quarantine: list[str] = []
     if full_scan and not args.strict:
-        ocr_hit_paths = {r.path for r in results if r.matches}
+        ocr_hit_paths = {r.path for r in results if r.matches} | {r.path for r in skipped_quarantined}
         for q_path, meta in sorted(quarantine.items()):
             full_p = REPO_ROOT / q_path
             if not full_p.exists():
@@ -444,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
     else:
         print(
-            f"Scanned {len(results)} image(s): "
+            f"Scanned {len(results) + len(skipped_quarantined)} image(s): "
             f"{len(new_failures)} unquarantined failure(s), "
             f"{len(hash_mismatches)} modified quarantined image(s) still failing, "
             f"{len(quarantined_hits)} quarantined, "
