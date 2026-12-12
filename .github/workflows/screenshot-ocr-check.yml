@@ -1,0 +1,64 @@
+name: Screenshot OCR & Denylist Check
+
+# Enforces the clean-tenant-only screenshot policy (aigw/scripts/screenshot-policy.md).
+# Runs Tesseract OCR over docs images and fails if any non-quarantined image matches
+# aigw/scripts/screenshot_denylist.json (customer names, credentials, IPs, personal emails,
+# cloud tenant IDs, or employee handles), or if a quarantined image was modified while still
+# failing, or if a quarantine entry became stale.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ocr-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install OCR dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng ffmpeg
+
+      - name: Run screenshot OCR unit tests
+        run: python3 -m unittest aigw/scripts/test_check_screenshots.py
+
+      - name: Scan changed images (or full repo when policy/scanner changed)
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            python3 aigw/scripts/check_screenshots.py
+            exit 0
+          fi
+
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          CHANGED=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$HEAD_SHA")
+
+          # Run a full scan whenever the gate, denylist, quarantine, or workflow itself changed.
+          if echo "$CHANGED" | grep -qE '^(aigw/scripts/(check_screenshots\.py|screenshot_denylist\.json|screenshot_quarantine\.json)|\.github/workflows/screenshot-ocr-check\.yml)$'; then
+            echo "Gate/policy files changed — running full repository OCR scan."
+            python3 aigw/scripts/check_screenshots.py
+            exit 0
+          fi
+
+          # Otherwise scan only added/modified raster images in this PR for fast feedback.
+          mapfile -t IMAGES < <(echo "$CHANGED" | grep -iE '\.(png|jpe?g|gif|webp|avif)$' || true)
+          if [ "${#IMAGES[@]}" -eq 0 ]; then
+            echo "No raster images added or modified in this PR."
+            exit 0
+          fi
+
+          echo "Scanning ${#IMAGES[@]} changed image(s):"
+          printf '  %s\n' "${IMAGES[@]}"
+          python3 aigw/scripts/check_screenshots.py "${IMAGES[@]}"
