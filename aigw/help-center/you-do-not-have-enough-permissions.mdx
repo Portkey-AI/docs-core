@@ -233,50 +233,30 @@ Most inference keys already have `completions.write`, so listing models works au
 
 ## Admin API operations
 
-The Admin API covers integrations, providers, users, workspaces, API key management, and other management-plane operations. Each operation requires specific scopes.
+The Admin API covers integrations, providers, users, workspaces, API key management, and other management-plane operations.
 
 <Warning>
-**Common gotcha:** Listing integrations and reading integration details require **different** scopes. `list` does not grant `read`.
+Every Admin API endpoint requires a **Strata Cloud Manager access token** issued to a service account, not a gateway API key. Sending a gateway API key returns `401` regardless of its scopes. See [Admin API Authentication](/aigw/api-reference/admin-api/authentication).
 </Warning>
+
+<Note>
+**Common gotcha:** Listing integrations and reading integration details require **different** permissions. `list` does not grant `read`.
+</Note>
 
 ### Integrations (providers and models)
 
-| Operation | Endpoint | Required scope |
-|:---|:---|:---|
-| List integrations | `GET /ai_gw/admin/v2/integrations` | `organisation_integrations.list` or `workspace_integrations.list` |
-| Get integration details | `GET /ai_gw/admin/v2/integrations/{slug}` | `organisation_integrations.read` or `workspace_integrations.read` |
-| List models for a provider | `GET /ai_gw/admin/v2/integrations/{slug}/models` | `organisation_integrations.read` or `workspace_integrations.read` |
-| Create integration | `POST /ai_gw/admin/v2/integrations` | `organisation_integrations.create` or `workspace_integrations.create` |
-| Update integration | `PUT /ai_gw/admin/v2/integrations/{slug}` | `organisation_integrations.update` or `workspace_integrations.update` |
-| Delete integration | `DELETE /ai_gw/admin/v2/integrations/{slug}` | `organisation_integrations.delete` or `workspace_integrations.delete` |
-
-### Users, workspaces, and API key management
-
-| Operation | Required key type | Required scopes |
-|:---|:---|:---|
-| Create/manage workspaces | Admin API key | `workspaces.create`, `workspaces.update`, etc. |
-| Invite/remove org users | Admin API key | `organisation_users.create`, `organisation_users.delete`, etc. |
-| Manage workspace members | Workspace API key | `workspace_users.create`, `workspace_users.update`, etc. |
-| Create/manage org API keys | Admin API key | `organisation_service_api_keys.*` |
-| Create/manage workspace API keys | Workspace API key | `workspace_service_api_keys.*`, `workspace_user_api_keys.*` |
-
-### Resource management (prompts, configs, guardrails, providers)
-
-| Resource | Scope pattern |
+| Operation | Endpoint |
 |:---|:---|
-| Prompts | `prompts.create` / `read` / `update` / `delete` / `list` / `publish` / `render` |
-| Configs | `configs.create` / `read` / `update` / `delete` / `list` |
-| Guardrails | `guardrails.create` / `read` / `update` / `delete` / `list` |
-| Providers | `providers.create` / `read` / `update` / `delete` / `list` and `virtual_keys.create` / `read` / `update` / `delete` / `list` / `copy` / `duplicate` |
-| Policies | `policies.create` / `read` / `update` / `delete` / `list` |
-
-<Note>
-"Virtual Keys" are now called **Providers** in the UI. API scopes still use both `virtual_keys.*` and `providers.*` — both may be needed depending on the operation.
-</Note>
+| List integrations | `GET /ai_gw/admin/v2/integrations` |
+| Get integration details | `GET /ai_gw/admin/v2/integrations/{slug}` |
+| List models for a provider | `GET /ai_gw/admin/v2/integrations/{slug}/models` |
+| Create integration | `POST /ai_gw/admin/v2/integrations` |
+| Update integration | `PUT /ai_gw/admin/v2/integrations/{slug}` |
+| Delete integration | `DELETE /ai_gw/admin/v2/integrations/{slug}` |
 
 ### Fix
 
-Edit the API key and add the required scopes. When in doubt, use **Select All** to grant all permissions.
+Ensure you are authenticating with a Strata Cloud Manager access token (not a gateway API key) and that the service account is assigned a role covering the required Admin API permissions in **System Settings > Identity & Access**. For workspace-scoped endpoints under `/ai_gw/v2`, also include the `workspace_id` UUID query parameter. See [Admin API Authentication](/aigw/api-reference/admin-api/authentication).
 
 ---
 
@@ -298,17 +278,17 @@ Edit the API key and add the required scopes. When in doubt, use **Select All** 
   </Tab>
 
   <Tab title="Ingesting & writing">
-    These endpoints ingest and read individual logs and feedback via the API — distinct from list/export operations.
+    Log ingestion and single-log reads run on the gateway data plane with a gateway API key. Feedback endpoints run on the Admin API and require a Strata Cloud Manager access token.
 
-    | Operation | Endpoint | Required scopes |
+    | Operation | Endpoint | Authentication |
     |:---|:---|:---|
-    | Ingest logs | `POST /v1/logs` | `completions.write` **and** `logs.write` |
-    | Get a single log | `GET /v1/logs/:id` | `logs.read` or `completions.write` or `logs.write` |
-    | Submit feedback | `POST /ai_gw/v2/feedback` | `logs.write` |
-    | Update feedback | `PUT /ai_gw/v2/feedback/{id}` | `logs.write` |
+    | Ingest logs | `POST /v1/logs` | Gateway API key with `completions.write` **and** `logs.write` |
+    | Get a single log | `GET /v1/logs/:id` | Gateway API key with `logs.read`, `completions.write`, or `logs.write` |
+    | Submit feedback | `POST /ai_gw/v2/feedback` | Strata Cloud Manager access token + `workspace_id` ([Admin API Authentication](/aigw/api-reference/admin-api/authentication)) |
+    | Update feedback | `PUT /ai_gw/v2/feedback/{id}` | Strata Cloud Manager access token + `workspace_id` ([Admin API Authentication](/aigw/api-reference/admin-api/authentication)) |
 
     <Info>
-    Log ingestion (`POST /v1/logs`) requires **both** `completions.write` and `logs.write`. Having only one returns AB03. Reading a single log (`GET /v1/logs/:id`) accepts any one of three scopes.
+    Log ingestion (`POST /v1/logs`) requires **both** `completions.write` and `logs.write`. Having only one returns AB03. Reading a single log (`GET /v1/logs/:id`) accepts any one of three scopes. Feedback calls go to `api.apps.paloaltonetworks.com` with an SCM access token; gateway API keys return `401`.
     </Info>
   </Tab>
 </Tabs>
