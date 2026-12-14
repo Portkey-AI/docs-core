@@ -3,6 +3,12 @@ title: "AKS"
 description: This document provides comprehensive instructions for deploying Prisma AIRS AI Gateway software on Azure Kubernetes Service (AKS), tailored to meet the needs of large-scale, mission-critical applications. It includes specific recommendations for component sizing, high availability, and integration with monitoring systems.
 ---
 
+<Warning>
+**Use only the AIRS chart for SCM-managed gateways.** Install from the AIRS Helm repository (`https://portkey-ai.github.io/airs-gw-helm`, chart `airs-gw/airs-gw`). Do **not** use `portkey.ai/docs` or the `portkey-ai.github.io/helm` chart (`gateway_enterprise` image) for Prisma AIRS AI Gateway.
+
+The upstream Portkey chart installs and runs with SCM-issued credentials, but it connects to Portkey SaaS instead of the AIRS management plane. The pod stays `Ready`, yet the gateway shows as unhealthy in Strata Cloud Manager. See [Gateway shows unhealthy in SCM](/aigw/support/common-errors-and-resolutions#gateway-shows-unhealthy-in-scm-syncdataworker-ab05).
+</Warning>
+
 ## Components and Sizing Recommendations
 
 | Component                               | Options                                         | Sizing Recommendations                                                                                                                                |
@@ -34,7 +40,7 @@ Ensure the following tools and resources are installed and available:
 ## Setup Project Environment
 ```sh
 cluster_name=<AKS_CLUSTER_NAME>               # Specify the name of the AKS cluster where the gateway will be deployed.
-namespace=<NAMESPACE>                         # Specify the namespace where the gateway should be deployed (for example, portkeyai).
+namespace=<NAMESPACE>                         # Specify the namespace where the gateway should be deployed (for example, airs-gw).
 service_account_name=<SERVICE_ACCOUNT_NAME>   # Provide a name for the Service Account to be associated with Gateway Pod (for example, gateway-sa)
 
 mkdir portkey-gateway
@@ -42,37 +48,19 @@ cd portkey-gateway
 touch values.yaml
 ```
 
-### Image Credentials Configuration
-```yaml
-# Update the values.yaml file
-imageCredentials:
-  - name: portkey-enterprise-registry-credentials
-    create: true
-    registry: https://index.docker.io/v1/
-    username: <PROVIDED BY PORTKEY>
-    password: <PROVIDED BY PORTKEY>
+### Base Configuration
+Register your gateway in Strata Cloud Manager and download the pre-filled `values.yaml`, as described in [Gateway Registration](/aigw/self-hosting/hybrid-deployments/gateway-registration). Copy its contents into the `values.yaml` created above. The chart's defaults already point to the AIRS management plane and AIRS images (`registry.portkey.ai/airsgw/...`), so do not override `images`, `ALBUS_BASEPATH` or `CONTROL_PLANE_BASEPATH`.
 
-images:
-  gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
-    pullPolicy: Always
-    tag: "latest"
-  dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
-    pullPolicy: Always
-    tag: "latest"
-  redisImage:
-    repository: "docker.io/redis"
-    pullPolicy: IfNotPresent
-    tag: "7.2-alpine"
+```yaml
+# Pre-filled values.yaml, shown for reference
 environment:
   create: true
   secret: true
   data:
     ANALYTICS_STORE: control_plane
     SERVICE_NAME: <SERVICE_NAME>                      # Specify a name for the service
-    PORTKEY_CLIENT_AUTH: <PROVIDED BY PORTKEY>
-    ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>           # This is obtained after signing up for a Portkey account.
+    PORTKEY_CLIENT_AUTH: <CLIENT_AUTH_KEY>            # SCM-issued client auth key
+    ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>           # Your Strata Cloud Manager Organisation ID
 
 ```
 
@@ -359,13 +347,17 @@ Azure Load Balancer supports various annotations to fine-tune its configuration.
 
 ## Deploying AI Gateway
 ```sh
-# Add the Portkey AI Gateway helm repository
-helm repo add portkey-ai https://portkey-ai.github.io/helm
+# Add the AIRS AI Gateway helm repository
+helm repo add airs-gw https://portkey-ai.github.io/airs-gw-helm
 helm repo update
 
 # Install the chart
-helm upgrade --install portkey-ai portkey-ai/gateway -f ./values.yaml -n $namespace --create-namespace
+helm upgrade --install airs-gw airs-gw/airs-gw -f ./values.yaml -n $namespace --create-namespace
 ```
+
+<Note>
+Do not use `https://portkey-ai.github.io/helm` or the instructions at `portkey.ai/docs` for SCM-managed gateways. Chart source: [airs-gw-helm](https://github.com/Portkey-AI/airs-gw-helm/tree/main/charts/airs-gw).
+</Note>
 
 ## Verify the deployment
 To confirm that the deployment was successful, follow these steps:
@@ -451,7 +443,7 @@ This allows the gateway to access LLMs hosted both within your VPC and externall
 
 Ensure Gateway has access to the following endpoints over the internet.
   - `https://aigw.portkey.ai`
-  - `https://albus.portkey.ai`
+  - `https://mp.us.prod.airs-gw.portkey.ai`
 
 ### Inbound Connectivity (Management Plane to Data Plane)
 
@@ -469,7 +461,7 @@ To integrate the Management Plane with the Data Plane, contact the Palo Alto Net
 
 ## Uninstalling AI Gateway
 ```sh
-helm uninstall portkey-ai --namespace $namespace
+helm uninstall airs-gw --namespace $namespace
 ```
 
 ## Setting up Permission
@@ -776,26 +768,6 @@ This is only required when using Managed Identity or Workload Identity to authen
 
 The following sample `values.yaml` below shows how to configure the built-in Redis cache and Azure Blob Storage for log store using Entra ID.
 ```yaml
-images:
-  gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
-    pullPolicy: Always
-    tag: "latest"
-  dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
-    pullPolicy: Always
-    tag: "latest"
-  redisImage:
-    repository: "docker.io/redis"
-    pullPolicy: IfNotPresent
-    tag: "7.2-alpine"
-imageCredentials:
-  - name: portkeyenterpriseregistrycredentials
-    create: true
-    registry: https://index.docker.io/v1/
-    username: <DOCKER_USERNAME>
-    password: <DOCKER_PASSWORD>
-
 environment:
   create: true
   secret: true
@@ -836,22 +808,6 @@ service:
 
 The following sample `values.yaml` shows how to configure Azure Managed Redis (Workload Identity) and Azure Blob Storage (Workload Identity) using a shared User-Assigned Managed Identity.
 ```yaml
-images:
-  gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
-    pullPolicy: Always
-    tag: "latest"
-  dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
-    pullPolicy: Always
-    tag: "latest"
-imageCredentials:
-  - name: portkeyenterpriseregistrycredentials
-    create: true
-    registry: https://index.docker.io/v1/
-    username: <DOCKER_USERNAME>
-    password: <DOCKER_PASSWORD>
-
 serviceAccount:
   create: true
   automount: true
@@ -900,22 +856,6 @@ service:
 
 The following sample `values.yaml` shows how to configure Azure Managed Redis with an access key and Azure Blob Storage using the AKS Managed Identity.
 ```yaml
-images:
-  gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
-    pullPolicy: Always
-    tag: "latest"
-  dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
-    pullPolicy: Always
-    tag: "latest"
-imageCredentials:
-  - name: portkeyenterpriseregistrycredentials
-    create: true
-    registry: https://index.docker.io/v1/
-    username: <DOCKER_USERNAME>
-    password: <DOCKER_PASSWORD>
-
 environment:
   create: true
   secret: true
@@ -952,26 +892,6 @@ service:
 
 The following sample `values.yaml` shows how to deploy both AI Gateway and MCP Gateway with host-based routing using the NGINX Ingress controller, built-in Redis, and Workload Identity for Blob Storage.
 ```yaml
-images:
-  gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
-    pullPolicy: Always
-    tag: "latest"
-  dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
-    pullPolicy: Always
-    tag: "latest"
-  redisImage:
-    repository: "docker.io/redis"
-    pullPolicy: IfNotPresent
-    tag: "7.2-alpine"
-imageCredentials:
-  - name: portkeyenterpriseregistrycredentials
-    create: true
-    registry: https://index.docker.io/v1/
-    username: <DOCKER_USERNAME>
-    password: <DOCKER_PASSWORD>
-
 serviceAccount:
   create: true
   automount: true
