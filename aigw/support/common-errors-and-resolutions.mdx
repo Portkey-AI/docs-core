@@ -17,38 +17,16 @@ You can quickly verify if the problem is originating from the AI Gateway by **ru
 1. **Errors related to Missing Mandatory Headers**: This is a common error where certain mandatory headers might be missing from the request. Make sure that all the necessary headers as specified in the respective feature documentation are included in your requests.
 2. **Errors related to Invalid Header Values**: At times, an incorrect or unsupported value might be passed in a header, causing this error. Cross-check the values provided against the allowed ones mentioned in our documentation.
 
-## Gateway shows unhealthy in SCM (`syncDataWorker`, `AB05`)
+## Gateway shows unhealthy in SCM
 
-**Symptoms**
+The pod is `Ready`, but SCM shows the gateway as unhealthy and the `syncDataWorker` logs repeat `Unauthorized Request` with `errorCode: AB05` every 60 seconds.
 
-- The self-hosted gateway shows as unhealthy in Strata Cloud Manager, but the pod is `Running` and `Ready`.
-- The gateway logs show `Unauthorized Request` with `errorCode: AB05` from `syncDataWorker`, repeating about every 60 seconds.
-- The gateway keeps serving requests from cache.
+This usually means the gateway was installed from the upstream Portkey chart (`portkey-ai.github.io/helm`) instead of the AIRS chart. That chart accepts SCM credentials but connects to Portkey SaaS.
 
-**Cause**
-
-The gateway was installed from the upstream Portkey chart (`https://portkey-ai.github.io/helm`, image `gateway_enterprise`) instead of the AIRS chart. The upstream chart accepts SCM-issued credentials but defaults to Portkey SaaS, so the SCM credentials are rejected.
-
-**Check**
+Check the management plane endpoint in the pod:
 
 ```sh
-kubectl exec -n <namespace> <gateway-pod> -- printenv ALBUS_BASEPATH CONTROL_PLANE_BASEPATH
+kubectl exec -n <namespace> <pod-name> -- printenv ALBUS_BASEPATH
 ```
 
-| Value | Meaning |
-| --- | --- |
-| `https://albus.portkey.ai` / `https://api.portkey.ai/v1` | Wrong chart (Portkey SaaS). |
-| `https://mp.us.prod.airs-gw.portkey.ai/api` / `https://aigw.portkey.ai/v1` | Correct (AIRS management plane). |
-
-**Fix**
-
-Uninstall the release and reinstall from the AIRS chart:
-
-```sh
-helm uninstall <release> -n <namespace>
-helm repo add airs-gw https://portkey-ai.github.io/airs-gw-helm
-helm repo update
-helm upgrade --install airs-gw airs-gw/airs-gw -f ./values.yaml -n <namespace> --create-namespace
-```
-
-Use the `values.yaml` downloaded from [Gateway Registration](/aigw/self-hosting/hybrid-deployments/gateway-registration). Do not follow `portkey.ai/docs` for SCM-managed gateways.
+If it returns `https://albus.portkey.ai`, it's the wrong chart. Uninstall the release and reinstall from `https://portkey-ai.github.io/airs-gw-helm` using the `values.yaml` from [Gateway Registration](/aigw/self-hosting/hybrid-deployments/gateway-registration).
