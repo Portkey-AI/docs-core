@@ -496,13 +496,13 @@ Measures the performance of converting incoming gRPC requests to HTTP format bef
 
 **Environment Variable**: `ENABLE_PROMETHEUS`
 
-**Default**: `false` (disabled)
+**Default**: `false` (disabled) from Gateway 2.37.0; `true` in earlier releases
 **Values**: `true` | `false` (case-insensitive)
 
 The Portkey Enterprise Gateway does not expose metrics unless you turn them on. Only the value `true` enables them; an unset or any other value leaves them off. When disabled, both the metrics middleware and the `/metrics` endpoint are deactivated, with no collection overhead.
 
 <Warning>
-Earlier releases enabled Prometheus by default. After upgrading, set `ENABLE_PROMETHEUS=true` explicitly, or your scrapers will receive 404 from `/metrics`.
+**Changed in Gateway 2.37.0.** Releases before 2.37.0 enabled Prometheus by default. When you upgrade to 2.37.0 or later, set `ENABLE_PROMETHEUS=true` explicitly, or your scrapers will receive 404 from `/metrics`.
 </Warning>
 
 **Configuration**:
@@ -531,6 +531,8 @@ For production deployments, keeping Prometheus metrics enabled is strongly recom
 
 ### Securing the Metrics Endpoint
 
+**Available from**: Gateway 2.37.0
+
 **Environment Variable**: `PROMETHEUS_BEARER_TOKEN`
 
 **Default**: unset (no authentication)
@@ -556,7 +558,9 @@ scrape_configs:
 
 **Behaviour**:
 - Applies to `/metrics`, `/dataservice/metrics`, and the Rust metrics listener (`RUST_METRICS_PORT`, default `9091`)
-- Requests without a valid `Authorization: Bearer <token>` header get `401 Unauthorized`. The `Bearer` scheme is case-insensitive; the token is compared in constant time
+- A request with no `Authorization` header, or with the wrong token, gets `401 Unauthorized`
+- On `/metrics` and `/dataservice/metrics`, a malformed header — a scheme other than `Bearer`, or a token outside the `b64token` charset — gets `400 Bad Request`. The Rust metrics listener returns `401` in these cases
+- The `Bearer` scheme is case-insensitive. The token is compared in constant time
 - The token is not forwarded to the data service on `/dataservice/metrics`
 - Leading and trailing whitespace is trimmed. A blank value counts as unset, so the endpoint stays **open** and the gateway logs a warning at startup
 
