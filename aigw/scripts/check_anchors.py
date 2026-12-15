@@ -59,9 +59,8 @@ def headings(path, seen=None):
     if path in seen or not path.exists():
         return set()
     seen.add(path)
-    out, fence, imports = set(), False, {}
-    text = path.read_text()
-    for line in text.splitlines():
+    out, fence, imports, rendered_lines = set(), False, {}, []
+    for line in path.read_text().splitlines():
         if line.strip().startswith(("```", "~~~")):
             fence = not fence
             continue
@@ -71,11 +70,13 @@ def headings(path, seen=None):
         if im:
             imports[im.group(1)] = REPO / im.group(2).lstrip("/")
             continue
+        rendered_lines.append(line)
         m = re.match(r"^(#{1,6})\s+(.*)", line)
         if m:
             out.add(slug(m.group(2)))
+    rendered = "\n".join(rendered_lines)
     for comp, snippet_path in imports.items():
-        if re.search(rf"<{comp}\b", text):
+        if re.search(rf"<{comp}\b", rendered):
             out |= headings(snippet_path, seen)
     return out
 
