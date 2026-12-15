@@ -1,0 +1,181 @@
+---
+title: "Egress Allowlist"
+sidebarTitle: "Egress Allowlist"
+description: "Control which external hosts Portkey can be configured to call. Every user-supplied URL must point to a host on your organization's egress allowlist."
+---
+
+## Overview
+
+The **egress allowlist** is an organization-level list of hostnames that Portkey is allowed to call on your behalf. Every URL your users enter, including custom LLM hosts, MCP servers, agents, guardrail webhooks, and OpenTelemetry collectors, must point to a host on this list.
+
+<Warning>
+  **Add the host of every URL you submit to the egress allowlist first.** This includes MCP server URLs (including public ones such as `mcp.linear.app`), MCP OAuth and JWKS endpoints, custom LLM hosts, agent URLs, guardrail webhooks, and every other user-submitted URL listed in [Where the Allowlist Applies](#where-the-allowlist-applies).
+</Warning>
+
+The allowlist is checked **when a URL is saved**. A URL whose host isn't on the list is rejected, and the resource isn't created or updated. This keeps outbound traffic limited to destinations an administrator has approved.
+
+<Info>
+  Enforcement is on for **all organizations**, including new ones. For existing organizations, the hosts already used by saved resources were added to the allowlist automatically, with the description **Seeded from existing configuration**. Review these entries and remove any you no longer need.
+</Info>
+
+## What Changed
+
+Previously, the allowlist was only needed for hosts on **private or internal networks**, and any public host was accepted without one.
+
+Now, **every** user-supplied host must be on the allowlist, public or private. Before you save a URL that points to a new host, add the host to the allowlist.
+
+| Before | Now |
+|:-------|:----|
+| Public hosts (e.g. `llm.example.com`) were accepted automatically | Public hosts must be on the allowlist |
+| Private and internal hosts (e.g. `10.0.0.5`) needed an allowlist entry | Private and internal hosts still need an allowlist entry |
+| Cloud metadata and other unsafe destinations were always blocked | Still always blocked, and still can't be allowlisted |
+
+## Where the Allowlist Applies
+
+The allowlist covers every place where a user enters a URL that Portkey later calls.
+
+### Providers and Models
+
+| Where | URL fields checked |
+|:------|:-------------------|
+| **Model Catalog: providers / integrations** | Custom host, Azure AI Foundry URL, Hugging Face base URL, OAuth / [Workload Identity Federation](/product/model-catalog/workload-identity-federation) token endpoint |
+| **Model Catalog: models** | Per-model custom host (see [custom models](/product/model-catalog/custom-models#per-model-custom-host-and-headers)) |
+| **Configs** | `custom_host` on every target, including nested targets, plus the endpoints of any guardrail checks defined inside the config |
+
+### Guardrails
+
+| Where | URL fields checked |
+|:------|:-------------------|
+| **Guardrails** | Webhook URL, log URL, proxy URL, and any partner endpoint set in the check's credentials (base URL, API endpoint, or domain) |
+| **Guardrail integrations** (organization-level partner credentials) | Base URL, API endpoint, custom host, or domain configured for the partner |
+
+### MCP Servers and Agents
+
+| Where | URL fields checked |
+|:------|:-------------------|
+| **MCP servers** | Server URL |
+| **MCP server authentication** | OAuth authorization, token, registration, and revocation endpoints; client-credentials token endpoint; JWT validation JWKS URI(s) and introspection endpoint; ID-JAG issuer |
+| **Agents** | Agent URL |
+
+### Organization Settings
+
+| Where | URL fields checked |
+|:------|:-------------------|
+| **JWT authentication** | JWKS URL (see [JWT authentication](/product/enterprise-offering/org-management/jwt)) |
+| **OpenTelemetry export** | Analytics exporter endpoint (see [OTel export](/product/enterprise-offering/otel/otel)) |
+| **Gateway URLs** | AI Gateway, MCP Gateway, and Agent Gateway URLs shown in the dashboard (see [Gateway URLs](/product/enterprise-offering/org-management/gateway-urls)) |
+
+<Note>
+  Portkey's own hosted gateway URLs are always allowed, so they don't need an allowlist entry.
+</Note>
+
+## Managing the Allowlist
+
+The allowlist belongs to the organization and applies to every workspace in it. Organization owners and admins can manage it.
+
+### From the Dashboard
+
+1. Navigate to **Admin Settings** in the Portkey dashboard.
+2. Open the **Security** tab.
+3. In the **Data Plane Security** section, turn on **Internal Egress Allowlist** to open the list.
+4. Click **Add Hostname**, enter a hostname pattern, and click **Add Hostname Pattern**.
+
+Edit or delete entries from the same list.
+
+### Via the API
+
+Manage entries with the egress allowlist endpoints, authenticated with an [Admin API key](/api-reference/admin-api/introduction) that has the `organisation_settings.read` (list, get) and `organisation_settings.update` (add, update, delete) [scopes](/product/enterprise-offering/org-management/api-keys-authn-and-authz). This is useful for adding hosts as part of automated provisioning, before creating the resources that use them.
+
+| Action | Endpoint |
+|:-------|:---------|
+| List entries | `GET /v1/egress-allowlist` |
+| Add an entry | `POST /v1/egress-allowlist` |
+| Get an entry | `GET /v1/egress-allowlist/{id}` |
+| Update an entry | `PUT /v1/egress-allowlist/{id}` |
+| Delete an entry | `DELETE /v1/egress-allowlist/{id}` |
+
+```sh
+curl -X POST https://api.portkey.ai/v1/egress-allowlist \
+  -H "x-portkey-api-key: $PORTKEY_ADMIN_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "domain": "llm.example.com",
+    "description": "Self-hosted inference cluster"
+  }'
+```
+
+## Entry Format
+
+Each entry is a **hostname pattern**, not a URL. Don't include a scheme, port, path, or credentials.
+
+| Entry | Matches | Doesn't match |
+|:------|:--------|:--------------|
+| `llm.example.com` | `llm.example.com` only | `api.llm.example.com`, `example.com` |
+| `*.example.com` | `example.com` and any subdomain (`api.example.com`, `v1.api.example.com`) | `notexample.com`, `example.com.attacker.net` |
+| `10.0.0.5` | The IP address `10.0.0.5` only | Other addresses in `10.0.0.0/8` |
+
+A few rules to keep in mind:
+
+- **Match the hostname in the URL.** For `https://mcp.example.net/mcp`, add `mcp.example.net`. Adding only the IP it resolves to doesn't work.
+- **Subdomains need a wildcard.** `example.com` doesn't cover `api.example.com`. Add `*.example.com` to cover the domain and all of its subdomains.
+- **No wildcards on IP addresses.** `*.10.0.0.5` is rejected, and IP ranges (CIDR) aren't supported. Add each address on its own.
+- **Ports aren't part of the entry.** An entry for `llm.example.com` covers that host on any valid port.
+- **Entries aren't case-sensitive** and duplicates are rejected.
+
+### Entries That Can't Be Added
+
+Some destinations are never allowed, and they're rejected if you try to add them:
+
+- Cloud metadata endpoints such as `169.254.169.254` and `metadata.google.internal`, including their subdomains
+- Wildcard DNS services that resolve to arbitrary IPs, such as `nip.io` and `sslip.io`
+
+An allowlist entry doesn't override the other URL safety checks. A URL that points to an allowlisted host is still rejected if it embeds credentials, uses an obfuscated IP form, or has an invalid port. See [Custom hosts](/product/ai-gateway/custom-hosts#blocked-host-patterns) for the full list.
+
+## Error Messages
+
+When a URL's host isn't on the allowlist, saving the resource fails with a `400` error naming the host:
+
+```text
+Invalid or unsafe custom host: llm.example.com is not in your organisation's allowed hosts
+```
+
+For Model Catalog providers, the error is reported on the field that failed:
+
+```text
+Invalid or unsafe URL, or not in your organisation's allowed hosts
+```
+
+| Error | Cause | Fix |
+|:------|:------|:----|
+| `... is not in your organisation's allowed hosts` | The host is safe but isn't on the allowlist | Add the host to the egress allowlist, then save again |
+| `Invalid or unsafe custom host: <url>` | The URL is unsafe whether or not it's allowlisted (e.g. a cloud metadata address or embedded credentials) | Use a different URL. See [Custom hosts](/product/ai-gateway/custom-hosts#blocked-host-patterns) |
+| `Invalid or unsafe URL, or not in your organisation's allowed hosts` | A Model Catalog provider URL is unsafe or its host isn't on the allowlist | Check the URL, and add its host to the allowlist if it's missing |
+
+## Removing Entries
+
+Removing an entry doesn't change resources that are already saved. The next time someone adds or updates a URL on that host, it's rejected until the host is added back.
+
+Before removing an entry, check which providers, configs, guardrails, MCP servers, agents, and organization settings use the host.
+
+## Private Networks on Enterprise Deployments
+
+The egress allowlist controls which URLs can be **saved**. On [hybrid and air-gapped enterprise deployments](/self-hosting/hybrid-deployments/architecture), a gateway that reaches hosts on your private network also needs those hosts in its `TRUSTED_CUSTOM_HOSTS` setting, so it can connect to them. See [Trusted custom hosts](/product/ai-gateway/custom-hosts#trusted-custom-hosts-allowlist).
+
+On Portkey SaaS, private or internal network addresses can't be reached even when allowlisted.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Custom Hosts" icon="server" href="/product/ai-gateway/custom-hosts">
+    Route to your own model endpoints and see the full list of blocked destinations.
+  </Card>
+  <Card title="Enforcing Saved-Only Resources" icon="lock" href="/product/administration/enforce-saved-only-config">
+    Block inline custom hosts and provider URLs at request time.
+  </Card>
+  <Card title="MCP Registry" icon="server" href="/product/mcp-gateway/mcp-registry">
+    Add MCP servers once their hosts are on the allowlist.
+  </Card>
+  <Card title="Model Catalog" icon="layer-group" href="/product/model-catalog">
+    Create saved providers and integrations.
+  </Card>
+</CardGroup>

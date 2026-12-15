@@ -85,6 +85,39 @@ Use `all-except` mode carefully. It forwards more headers than you might expect,
 
 ---
 
+## Response Headers
+
+Headers that the MCP server sends back are not passed on to the client by default. To forward them, set `forward_response_headers` on the MCP integration. It takes the same shapes as `forward_headers`: a string array, or an object with `mode` set to `allowlist` or `all-except` and a `headers` list. Entries can be plain names or `{ "from", "to" }` objects that rename the header for the client.
+
+```json
+{
+  "forward_response_headers": {
+    "mode": "allowlist",
+    "headers": ["X-Request-Cost", { "from": "X-Backend-Id", "to": "X-Upstream-Id" }]
+  }
+}
+```
+
+Header names are matched case-insensitively and reach the client in lowercase, unless you rename them. `all-except` with an empty `headers` list forwards every header that is not blocked.
+
+Some headers are never forwarded, in either mode and also as rename targets:
+
+- Hop-by-hop and framing headers: `connection`, `keep-alive`, `transfer-encoding`, `content-length`, `content-encoding`, `content-type` and similar.
+- Cookies and credentials: `set-cookie` and the protected request headers listed under Protected Headers below.
+- Headers the gateway owns: `mcp-session-id`, `www-authenticate` and all `access-control-*` headers.
+- Security policy headers such as `strict-transport-security` and `content-security-policy`.
+
+### Response format
+
+Response headers can only be sent once the MCP server has answered. For integrations that set `forward_response_headers`, the gateway therefore returns each result as a single `application/json` response instead of an event stream. Clients must accept both formats under the MCP specification, so standard clients keep working. Integrations without the setting are not affected.
+
+Two things follow from this:
+
+- Progress notifications for a call are not streamed to the client.
+- The client receives no bytes until the tool call finishes. If a load balancer or proxy in front of the gateway has an idle timeout, it applies to the whole call, so raise it if your tools run for a long time.
+
+---
+
 ## Security
 
 ### Protected Headers
