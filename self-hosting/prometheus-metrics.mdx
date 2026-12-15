@@ -19,10 +19,10 @@ This monitoring capability is essential for:
 **Endpoint**: `/metrics`  
 **Method**: GET  
 **Content-Type**: `text/plain; version=0.0.4; charset=utf-8`  
-**Authentication**: Typically open (check your deployment configuration)
+**Authentication**: Open by default. Set `PROMETHEUS_BEARER_TOKEN` to require `Authorization: Bearer <token>` (see [Securing the Metrics Endpoint](#securing-the-metrics-endpoint))
 
 <Tip>
-Ensure your Prometheus server can access the `/metrics` endpoint. In production deployments, consider securing this endpoint or restricting access to monitoring infrastructure only.
+Ensure your Prometheus server can access the `/metrics` endpoint. In production deployments, set `PROMETHEUS_BEARER_TOKEN` and restrict access to monitoring infrastructure only.
 </Tip>
 
 ## Global Configuration
@@ -492,45 +492,75 @@ Measures the performance of converting incoming gRPC requests to HTTP format bef
 
 ## Configuration
 
-### Enabling/Disabling Metrics Collection
+### Enabling Metrics Collection
 
 **Environment Variable**: `ENABLE_PROMETHEUS`
 
-**Default**: `true` (enabled)  
-**Values**: `true` | `false`
+**Default**: `false` (disabled)
+**Values**: `true` | `false` (case-insensitive)
 
-The Portkey Enterprise Gateway allows you to completely disable Prometheus metrics collection if not needed for your deployment. When disabled, both the metrics middleware and the `/metrics` endpoint are deactivated, reducing overhead in environments where Prometheus monitoring is not required.
+The Portkey Enterprise Gateway does not expose metrics unless you turn them on. Only the value `true` enables them; an unset or any other value leaves them off. When disabled, both the metrics middleware and the `/metrics` endpoint are deactivated, with no collection overhead.
+
+<Warning>
+Earlier releases enabled Prometheus by default. After upgrading, set `ENABLE_PROMETHEUS=true` explicitly, or your scrapers will receive 404 from `/metrics`.
+</Warning>
 
 **Configuration**:
 ```bash
-# Disable Prometheus metrics (case-insensitive)
-ENABLE_PROMETHEUS=false
-
-# Enable Prometheus metrics (default behavior - can be omitted)
+# Enable Prometheus metrics
 ENABLE_PROMETHEUS=true
+
+# Disable Prometheus metrics (default - can be omitted)
+ENABLE_PROMETHEUS=false
 ```
 
-**Behavior**:
-- When `ENABLE_PROMETHEUS=false`:
-  - Metrics middleware is not registered
-  - The `/metrics` endpoint returns 404
-  - No metric collection overhead
-  - All custom and runtime metrics are disabled
-
-- When `ENABLE_PROMETHEUS=true` or unset (default):
+**Behaviour**:
+- When `ENABLE_PROMETHEUS=true`:
   - Full metrics collection enabled
-  - `/metrics` endpoint available
+  - `/metrics` endpoint available (and `/dataservice/metrics` where applicable)
   - All metrics described in this document are active
 
-**Use Cases**:
-- **Development environments** where metrics are not needed
-- **Resource-constrained deployments** to minimize overhead
-- **Security-sensitive environments** where metrics exposure is not desired
-- **Cost optimization** in serverless or pay-per-use infrastructure
+- When unset or any other value (default):
+  - Metrics middleware is not registered
+  - The `/metrics` endpoint returns 404
+  - All custom and runtime metrics are disabled
 
 <Tip>
 For production deployments, keeping Prometheus metrics enabled is strongly recommended for observability, debugging, and performance monitoring.
 </Tip>
+
+### Securing the Metrics Endpoint
+
+**Environment Variable**: `PROMETHEUS_BEARER_TOKEN`
+
+**Default**: unset (no authentication)
+
+Set this variable to require a bearer token on the metrics endpoints. It only takes effect when `ENABLE_PROMETHEUS=true`.
+
+```bash
+ENABLE_PROMETHEUS=true
+PROMETHEUS_BEARER_TOKEN=<your-token>
+```
+
+Configure your Prometheus scrape job to send the same token:
+
+```yaml
+scrape_configs:
+  - job_name: gateway
+    authorization:
+      type: Bearer
+      credentials: <your-token>   # or credentials_file: /path/to/token
+    static_configs:
+      - targets: ["<gateway-host>:8787"]
+```
+
+**Behaviour**:
+- Applies to `/metrics`, `/dataservice/metrics`, and the Rust metrics listener (`RUST_METRICS_PORT`, default `9091`)
+- Requests without a valid `Authorization: Bearer <token>` header get `401 Unauthorized`. The `Bearer` scheme is case-insensitive; the token is compared in constant time
+- The token is not forwarded to the data service on `/dataservice/metrics`
+- Leading and trailing whitespace is trimmed. A blank value counts as unset, so the endpoint stays **open** and the gateway logs a warning at startup
+
+**Token format**: must be a valid `b64token` per [RFC 6750 §2.1](https://datatracker.ietf.org/doc/html/rfc6750#section-2.1). An invalid token makes the gateway **fail at startup** rather than start unauthenticated. Generate one with `openssl rand -hex 32`.
 
 ### Model Label Configuration
 
