@@ -131,7 +131,7 @@ Set `cache` at the top level to apply to all targets, or on a single target. A t
 ### Verify cache status
 
 - **Logs** — the status column shows `Cache Hit`, `Cache Miss`, `Cache Refreshed`, or `Cache Disabled`.
-- **Response header** — `x-portkey-cache-status` carries the same status.
+- **Response header** — [`x-portkey-cache-status`](/api-reference/inference-api/response-schema) returns `HIT`, `MISS`, `REFRESH`, or `DISABLED`.
 - **Analytics** → **Cache** tab — hit rate, latency savings, and cost savings.
 
 See [Logs](/product/observability/logs) and [Analytics](/product/observability/analytics).
@@ -163,7 +163,7 @@ Caching is automatic for supported models. No code change is required, and there
 - Only an identical **prefix** is reused. Put static content (instructions, examples, tool definitions) first and variable content last.
 - Messages, images (with the same `detail` setting), `tools`, and structured output schemas all count toward the cacheable prefix.
 - Cached prefixes are not shared across organizations.
-- Cache hits are reported in `usage.prompt_tokens_details.cached_tokens`.
+- Cache hits are reported in `usage.prompt_tokens_details.cached_tokens` on Chat Completions, and in `usage.input_tokens_details.cached_tokens` on the Responses API.
 
 **Optional parameters** are forwarded to OpenAI as-is on `/chat/completions` and `/responses`:
 
@@ -309,7 +309,15 @@ Anthropic and Bedrock responses add two fields:
 prompt_tokens = inputTokens + cache_read_input_tokens + cache_creation_input_tokens
 ```
 
-OpenAI and Gemini responses report reads in `usage.prompt_tokens_details.cached_tokens`.
+Where cache reads appear depends on the API and response format:
+
+| API / format | Cache reads | Cache writes |
+| ------------ | ----------- | ------------ |
+| OpenAI and Gemini Chat Completions | `usage.prompt_tokens_details.cached_tokens` | Not reported |
+| OpenAI Responses | `usage.input_tokens_details.cached_tokens` | Not reported |
+| Anthropic Messages API format | `usage.cache_read_input_tokens` | `usage.cache_creation_input_tokens` |
+
+In the Anthropic Messages API format, `usage.input_tokens` **excludes** cached tokens. Add `cache_read_input_tokens` and `cache_creation_input_tokens` to get the total input.
 
 Portkey calculates cost by:
 
