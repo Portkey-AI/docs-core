@@ -90,14 +90,7 @@ A raw provider name like `openai` counts as **inline configuration**. With [save
 
 ## 4. Configure the ChatGPT desktop app
 
-The desktop app and the Codex CLI both read `config.toml`:
-
-| OS | Path |
-| -- | ---- |
-| macOS / Linux | `~/.codex/config.toml` |
-| Windows | `%USERPROFILE%\.codex\config.toml` |
-
-Add the AI Gateway as the model provider:
+Add the AI Gateway as the model provider in `~/.codex/config.toml` (Windows: `%USERPROFILE%\.codex\config.toml`):
 
 ```toml
 model_provider = "aigw"
@@ -110,38 +103,19 @@ requires_openai_auth = true
 http_headers = { "x-portkey-api-key" = "<aigw-api-key>", "x-portkey-provider" = "openai", "x-portkey-metadata" = '{"_user":"jane.doe@example.com"}' }
 ```
 
-| Key | Purpose |
-| --- | ------- |
-| `base_url` | The AI Gateway. For a hybrid deployment, use your gateway's URL, such as `https://gateway.example.com/v1`. |
-| `wire_api` | Must be `"responses"`. The ChatGPT backend serves the Responses API only. |
-| `requires_openai_auth` | Must be `true`. Codex then sends the developer's ChatGPT token in `Authorization`. |
-| `http_headers` | Sends the AI Gateway API key and the provider on every request. `x-portkey-metadata` is optional; `_user` attributes the request to a user in [analytics](/aigw/product/observability/metadata). |
+- `requires_openai_auth = true` makes Codex send the ChatGPT token in `Authorization`. Remove any `env_key` or `experimental_bearer_token` from this provider.
+- `wire_api` must be `"responses"`.
+- For a hybrid deployment, set `base_url` to your gateway's URL.
+- `x-portkey-metadata` is optional; `_user` attributes requests to a user in [analytics](/aigw/product/observability/metadata).
+- Keep `model_provider` above the `[model_providers.aigw]` table.
 
-Keep `model_provider` (and `model`, if set) **above** the `[model_providers.aigw]` table. Keys placed after a table header belong to that table, so Codex won't read them as top-level settings.
+<Tip>
+  To skip attaching the config to the API key, add `"x-portkey-config" = "pc-xxxxxx"` to `http_headers` instead.
+</Tip>
 
-Remove any `env_key`, `experimental_bearer_token`, or `auth` settings from this provider. `Authorization` is reserved for the ChatGPT token; the AI Gateway API key travels in `x-portkey-api-key`.
+## 5. Verify
 
-### Pass the config in config.toml instead
-
-If you'd rather not attach the config to the API key, send it with each request in the `x-portkey-config` header. Use the saved config ID:
-
-```toml
-http_headers = { "x-portkey-api-key" = "<aigw-api-key>", "x-portkey-provider" = "openai", "x-portkey-config" = "pc-chatgp-xxxxxx" }
-```
-
-A saved config ID works even with **Block Inline Configs** on. The raw `openai` provider name still needs the setting turned off (see [Step 3](#3-allow-the-provider-header)).
-
-## 5. Sign in and verify
-
-Restart the ChatGPT desktop app and sign in with the ChatGPT workspace account. In the CLI, run `codex` and use `/status` to confirm the active provider is `aigw`.
-
-Start a new task and send:
-
-```text
-Reply with exactly: gateway-ok
-```
-
-Expect `gateway-ok`. Then open [Logs](https://stratacloudmanager.paloaltonetworks.com/) and confirm the request appears with the `chatgpt.com/backend-api/codex` upstream and your metadata.
+Restart the app, sign in with ChatGPT, and send `Reply with exactly: gateway-ok`. The request should appear in the logs in [Strata Cloud Manager](https://stratacloudmanager.paloaltonetworks.com/).
 
 ## Troubleshooting
 
@@ -153,20 +127,3 @@ Expect `gateway-ok`. Then open [Logs](https://stratacloudmanager.paloaltonetwork
 | Requests go to `api.openai.com` | The config isn't applied. Confirm it's attached to the API key, or send `x-portkey-config`. |
 | The `aigw` provider isn't active | `model_provider` sits below a TOML table header. Move it to the top of the file. |
 | Streaming stalls on long tasks | Raise `request_timeout` in the config. |
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="OpenAI Codex" icon="terminal" href="/aigw/integrations/libraries/codex">
-    Use Codex with provider API keys and 3,000+ models.
-  </Card>
-  <Card title="Custom Hosts" icon="server" href="/aigw/product/ai-gateway/custom-hosts">
-    Point a config at any upstream and forward headers.
-  </Card>
-  <Card title="Enforcing Saved-Only Resources" icon="lock" href="/aigw/product/administration/enforce-saved-only-config">
-    How the Block Inline Configs setting works.
-  </Card>
-  <Card title="Enforce Default Configs" icon="key" href="/aigw/product/administration/enforce-default-config">
-    Attach configs to API keys.
-  </Card>
-</CardGroup>
