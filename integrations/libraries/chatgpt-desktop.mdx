@@ -40,9 +40,19 @@ You need:
 
 - The ChatGPT desktop app (or the Codex CLI) signed in to your ChatGPT workspace
 - Access to create configs and API keys in Portkey
-- An admin who can change the **Block Inline Configs** setting (see [Step 3](#3-allow-the-provider-header))
+- An admin who can update the egress allowlist and the **Block Inline Configs** setting (Steps 1 and 4)
 
-## 1. Create the config
+## 1. Add chatgpt.com to the egress allowlist
+
+The config in the next step points at `chatgpt.com`, and the Gateway only saves a `custom_host` whose host is on the [egress allowlist](/product/administration/egress-allowlist).
+
+1. Go to **Admin Settings** → **Security**.
+2. Under **Data Plane Security**, open **Internal Egress Allowlist**.
+3. Click **Add Hostname**, enter `chatgpt.com`, and save.
+
+The allowlist applies to every workspace in the organization.
+
+## 2. Create the config
 
 Go to [Configs](https://app.portkey.ai/configs) → **Create** and save this config:
 
@@ -66,16 +76,16 @@ Go to [Configs](https://app.portkey.ai/configs) → **Create** and save this con
 Copy the config ID (`pc-...`) when you save it.
 
 <Info>
-  The config doesn't set `provider` or `api_key`. The provider comes from the `x-portkey-provider` header in Step 4, and the credential is the developer's ChatGPT token in `Authorization`.
+  The config doesn't set `provider` or `api_key`. The provider comes from the `x-portkey-provider` header in Step 5, and the credential is the developer's ChatGPT token in `Authorization`.
 </Info>
 
-## 2. Attach the config to an API key
+## 3. Attach the config to an API key
 
-Go to [API Keys](https://app.portkey.ai/api-keys), create a key (or edit an existing one), and select the config from Step 1 as its **default config**. Every request made with this key now uses the ChatGPT backend route.
+Go to [API Keys](https://app.portkey.ai/api-keys), create a key (or edit an existing one), and select the config from Step 2 as its **default config**. Every request made with this key now uses the ChatGPT backend route.
 
 See [Enforce Default Configs](/product/administration/enforce-default-config) for details.
 
-## 3. Allow the provider header
+## 4. Allow the provider header
 
 Codex has to send `x-portkey-provider: openai`. Without it, Portkey can't tell which provider should receive the ChatGPT credential and rejects the request with a missing credentials error.
 
@@ -88,7 +98,7 @@ A raw provider name like `openai` counts as **inline configuration**. With [save
   Organizations created on or after June 19, 2026 have **Block Inline Configs** turned on by default. Self-hosted Gateways also enforce it when `BLOCK_INLINE_CONFIG=true` is set, regardless of the organization setting.
 </Warning>
 
-## 4. Configure the ChatGPT desktop app
+## 5. Configure the ChatGPT desktop app
 
 Add Portkey as the model provider in `~/.codex/config.toml` (Windows: `%USERPROFILE%\.codex\config.toml`):
 
@@ -113,7 +123,7 @@ http_headers = { "x-portkey-api-key" = "<portkey-api-key>", "x-portkey-provider"
   To skip attaching the config to the API key, add `"x-portkey-config" = "pc-xxxxxx"` to `http_headers` instead.
 </Tip>
 
-## 5. Verify
+## 6. Verify
 
 Restart the app, sign in with ChatGPT, and send `Reply with exactly: gateway-ok`. The request should appear in [Logs](https://app.portkey.ai/logs).
 
@@ -121,7 +131,8 @@ Restart the app, sign in with ChatGPT, and send `Reply with exactly: gateway-ok`
 
 | Symptom | What to check |
 | ------- | ------------- |
-| `400` with `inline_provider_blocked` | **Block Inline Configs** is on. Turn it off ([Step 3](#3-allow-the-provider-header)) or check `BLOCK_INLINE_CONFIG` on a self-hosted Gateway. |
+| Config save fails with `chatgpt.com is not in your organisation's allowed hosts` | Add `chatgpt.com` to the egress allowlist (Step 1). |
+| `400` with `inline_provider_blocked` | **Block Inline Configs** is on. Turn it off ([Step 4](#4-allow-the-provider-header)) or check `BLOCK_INLINE_CONFIG` on a self-hosted Gateway. |
 | Missing credentials or `401` from Portkey | `x-portkey-provider = "openai"` is missing from `http_headers`, or the Portkey API key is wrong. |
 | `401` or `403` from OpenAI | The ChatGPT session expired, or `requires_openai_auth` isn't `true`. Fix the config and sign in again. |
 | Requests go to `api.openai.com` | The config isn't applied. Confirm it's attached to the API key, or send `x-portkey-config`. |
