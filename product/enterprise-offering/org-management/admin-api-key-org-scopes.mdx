@@ -1,0 +1,128 @@
+---
+title: "Organisation Scopes for Admin API Keys"
+description: "Understand the Organisation Security, Organisation Enforcements, Organisation Settings and Endpoint Agent Settings permissions on Admin API Keys, and how to monitor them."
+---
+
+When you create an [Admin API Key](/product/enterprise-offering/org-management/api-keys-authn-and-authz), you choose the permissions it carries. This page explains four permission groups that control organisation-level configuration, and how to keep track of them over time.
+
+## How permissions work
+
+* Each permission is written as `<resource>.<action>`, for example `organisation_settings.read`.
+* **READ** lets the key view a setting. **UPDATE** lets it change that setting. UPDATE does not include READ, so select both if the key needs both.
+* Endpoint Agent Settings also has **LIST**, **CREATE** and **DELETE**.
+* These permissions are only available on Admin API Keys created by organisation owners and admins.
+
+<Warning>
+These permissions control organisation-wide configuration. Grant only what an integration needs, and prefer READ-only keys for reporting and monitoring tools.
+</Warning>
+
+## Permission reference
+
+<AccordionGroup>
+  <Accordion title="Organisation Security" icon="shield">
+    | Scope | Description |
+    |-------|-------------|
+    | `organisation_security.read` | View organisation security, permission, data plane and encryption settings |
+    | `organisation_security.update` | Modify organisation security, permission, data plane and encryption settings |
+  </Accordion>
+
+  <Accordion title="Organisation Enforcements" icon="gavel">
+    | Scope | Description |
+    |-------|-------------|
+    | `organisation_enforcements.read` | View organisation-level enforcements for data plane, metadata schema, user API keys and log exports |
+    | `organisation_enforcements.update` | Modify organisation-level enforcements for data plane, metadata schema, user API keys and log exports |
+  </Accordion>
+
+  <Accordion title="Organisation Settings" icon="gear">
+    | Scope | Description |
+    |-------|-------------|
+    | `organisation_settings.read` | View organisation settings, defaults, workspace overrides and properties |
+    | `organisation_settings.update` | Modify organisation settings, defaults, workspace overrides and properties |
+  </Accordion>
+
+  <Accordion title="Endpoint Agent Settings" icon="laptop">
+    | Scope | Description |
+    |-------|-------------|
+    | `endpoint_agent_settings.read` | Read an endpoint agent setting |
+    | `endpoint_agent_settings.list` | List endpoint agent settings |
+    | `endpoint_agent_settings.create` | Create endpoint agent settings |
+    | `endpoint_agent_settings.update` | Update endpoint agent settings |
+    | `endpoint_agent_settings.delete` | Delete endpoint agent settings |
+  </Accordion>
+</AccordionGroup>
+
+## Reading organisation properties
+
+With an Admin API Key that has `organisation_settings.read`, send a `GET` request to:
+
+```
+GET /v2/admin/organisation/settings
+```
+
+The organisation is identified by the API key, so no organisation ID is passed in the path. Pass your Admin API Key in the `x-portkey-api-key` header. Do not also send an `Authorization` header, as it takes precedence and the request will be rejected.
+
+```bash
+curl --request GET \
+  --url https://api.portkey.ai/v2/admin/organisation/settings \
+  --header 'x-portkey-api-key: <YOUR_ADMIN_API_KEY>'
+```
+
+Example response:
+
+```json
+{
+  "object": "organisation_settings",
+  "name": "Acme Corp",
+  "timezone_id": 65,
+  "dashboard_gateway_url": null,
+  "dashboard_mcp_gateway_url": null
+}
+```
+
+The response contains:
+
+| Field | Description |
+|-------|-------------|
+| `object` | Always `organisation_settings` |
+| `name` | The organisation name |
+| `timezone_id` | Numeric ID of the organisation's timezone, or `null` if not set |
+| `dashboard_gateway_url` | The configured dashboard gateway URL, or `null` |
+| `dashboard_mcp_gateway_url` | The configured dashboard MCP gateway URL, or `null` |
+
+To change these values, send a `PUT` to the same path with `organisation_settings.update`. Provide at least one of `name`, `timezone_id`, `dashboard_gateway_url` or `dashboard_mcp_gateway_url`.
+
+<Note>
+This endpoint does not return the organisation ID or a region field.
+</Note>
+
+## Choosing permissions
+
+| Use case | Suggested permissions |
+|----------|----------------------|
+| Reporting or compliance tooling that only inspects configuration | READ on the groups you need |
+| Automation that manages organisation defaults | `organisation_settings.read` and `organisation_settings.update` |
+| Managing endpoint agent configuration | The relevant `endpoint_agent_settings` actions |
+| Enforcing org-wide policies programmatically | READ and UPDATE on Organisation Enforcements, plus READ on Organisation Security |
+
+## Monitoring permissions for changes
+
+To make sure keys keep only the access you intended, review them regularly and watch for changes.
+
+1. **Record a baseline.** List your Admin API Keys and save each key's name and permissions.
+2. **Check for drift.** On a schedule (for example daily), compare the current list with your baseline. Flag any key that gains an UPDATE permission or any of the groups above.
+3. **Use audit logs.** Review [Audit Logs](/product/enterprise-offering/audit-logs) for key creation, updates and deletion, and export them to your security tooling to alert on changes.
+4. **Apply good hygiene.**
+   * Use a separate key for each integration so every change can be traced to its owner.
+   * [Rotate keys](/product/enterprise-offering/org-management/api-key-rotation) regularly.
+   * Review keys that hold UPDATE permissions at least quarterly, and delete unused keys.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="API Keys (AuthN and AuthZ)" href="/product/enterprise-offering/org-management/api-keys-authn-and-authz">
+    Full list of Admin and Workspace API Key scopes.
+  </Card>
+  <Card title="Audit Logs" href="/product/enterprise-offering/audit-logs">
+    Track who changed what in your organisation.
+  </Card>
+</CardGroup>
