@@ -1,6 +1,6 @@
 ---
 title: "Enterprise Gateway"
-sidebarTitle: "Enterprise Gateway [2.36.0]"
+sidebarTitle: "Enterprise Gateway [2.37.0]"
 rss: true
 ---
 
@@ -11,6 +11,63 @@ Discuss how Portkey's AI Gateway can enhance your organization's AI infrastructu
 <Note>
 **Performance improvements are on the way!** We're rolling them out in stages, and your applications won't need any changes. Before you upgrade, we'd recommend a quick look at the deployment notes (new internal ports and using the default entrypoint) so everything goes smoothly: [Performance Improvements](/self-hosting/major-performance-improvements) · [Prisma AIRS AI Gateway](/aigw/self-hosting/major-performance-improvements)
 </Note>
+
+<Update label="2.37.0" description="2026-12-17">
+
+## v2.37.0
+
+---
+
+<Warning>
+**Self-hosted deployments: Prometheus metrics are now off by default.** After upgrading, `/metrics` and `/dataservice/metrics` are not served unless you set `ENABLE_PROMETHEUS=true`. Only `true` (case-insensitive) turns metrics on. Any other value turns them off.
+
+To require a token on these endpoints, set the new `PROMETHEUS_BEARER_TOKEN` and have your scraper send `Authorization: Bearer <token>`. The token may contain only letters, digits, and `-._~+/`, optionally followed by `=`. Any other value stops the gateway from starting.
+
+[Prometheus Metrics](/self-hosting/prometheus-metrics)
+</Warning>
+
+<Warning>
+**Self-hosted deployments: request body size limits now apply to every request.** Bodies over the limit get a `413` error, whatever their content type, method, or transfer encoding. Before, only JSON bodies were checked, and only when `MAX_JSON_PAYLOAD_SIZE_IN_MB` was set. The default limit is 100 MB. To change it, set a limit in MB for each route group:
+
+- `LLM_MAX_PAYLOAD_SIZE_IN_MB`: `/v1/*` routes not listed below
+- `AGENTS_MAX_PAYLOAD_SIZE_IN_MB`: `/v1/agent/*`
+- `INGEST_MAX_PAYLOAD_SIZE_IN_MB`: `/v1/logs` and `/v1/otel/*`
+- `UPLOADS_MAX_PAYLOAD_SIZE_IN_MB`: files, batches, audio, uploads, image edits, and vector store files
+- `MCP_MAX_PAYLOAD_SIZE_IN_MB`: MCP Gateway
+
+All of them except the uploads limit fall back to `MAX_JSON_PAYLOAD_SIZE_IN_MB` when it is set. `POST /v1/files` has no gateway limit. A truncated JSON body now returns a `400` error.
+
+[Request Size Limits](/self-hosting/hybrid-deployments/architecture#request-size-limits)
+</Warning>
+
+### New Providers
+
+- **Applied Compute**: New provider (`applied-compute`) for `/v1/messages` and `/v1/responses`, with cost tracking. [LLM Integrations](/integrations/llms)
+
+### Guardrail Updates
+
+- **failOnError**: Now also honored when a guardrail integration reports an error itself, such as missing or invalid credentials, invalid parameters, an unsupported hook, a vendor error, or a timeout. These checks now fail instead of passing on every integration. Checks with no content to scan, such as a response that only has tool calls, still pass. Feedback for a request denied this way now uses the `onFail` score. [Guardrails](/product/guardrails)
+
+### Provider Updates
+
+- **Amazon Bedrock**: When `AWS_BEDROCK_STS_SESSION_TAGS_ENABLED=true`, session tags are now also applied when the integration's role is the role the gateway already runs as (IRSA, EC2 instance profile, or ECS task role). The gateway assumes that role again with the tags. The role's trust policy must allow the role itself to call `sts:AssumeRole` and `sts:TagSession`, otherwise these requests fail. Metadata values that STS doesn't accept as tags are now dropped instead of failing the request. [Bedrock Cost Attribution with STS Session Tags](/guides/use-cases/aws-bedrock-cost-attribution-with-sts-session-tags)
+- **Amazon Bedrock**: Rerank now accepts short model IDs such as `cohere.rerank-v3-5:0`, so you no longer need to add the model ARN as a custom model. [Bedrock Rerank](/integrations/llms/bedrock/rerank)
+- **Amazon Bedrock**: The `extended-cache-ttl-2025-04-11` beta is no longer forwarded to Bedrock on `/v1/messages` and chat completions. 1-hour caching set with `cache_control.ttl` works as before. [Bedrock Prompt Caching](/integrations/llms/bedrock/prompt-caching)
+- **Azure OpenAI / Azure AI Foundry**: Web search tool calls are now included in the cost, and Azure AI Foundry now also counts file search and other built-in tool calls. [Cost Management](/product/observability/cost-management)
+- **Vertex AI / Azure OpenAI**: An invalid Vertex AI region or Azure OpenAI resource name now returns a `400` error, and the request doesn't fall back to the next target. Azure OpenAI requests with no resource name and no custom host also return `400`. [Vertex AI Integration](/integrations/llms/vertex-ai) · [Azure OpenAI Integration](/integrations/llms/azure-openai/azure-openai)
+- **Vertex AI**: Gemini TTS requests on chat completions now pass through `speech_metadata` on text parts, including multi-speaker requests, and the `audio` settings in `response_format`. [Vertex AI Text-to-Speech](/integrations/llms/vertex-ai/text-to-speech)
+- **OpenAI**: Codex requests sent to the ChatGPT backend (`chatgpt.com/backend-api/codex`) now record token usage and cost in logs, instead of 0. [OpenAI Codex](/integrations/libraries/codex)
+- **Meta**: Fixed request paths being sent upstream incomplete in some cases. [LLM Integrations](/integrations/llms)
+
+### Fixes and Improvements
+
+- **Agent Gateway**: In hybrid deployments, agent cards now show for agents that only the gateway can reach. The gateway fetches the card and syncs it to the control plane. [Agent Gateway Quickstart](/product/agent-gateway/quickstart)
+- **Secrets**: Redis and AWS credential environment variables, such as `REDIS_PASSWORD`, that point to a mounted secret file are now read from the file. Before, Redis authentication failed and the gateway restarted shortly after starting. [Performance Improvements](/self-hosting/major-performance-improvements)
+- **MCP Gateway**: Hardened the upstream OAuth sign-in flow. Sign-ins in progress during the upgrade must be restarted. [MCP OAuth](/product/mcp-gateway/authentication/oauth)
+- **Security**: Hardened masking of guardrail credentials in request logs.
+- **Security**: Hardened header forwarding and provider URL validation.
+
+</Update>
 
 <Update label="2.36.0" description="2026-12-10">
 
