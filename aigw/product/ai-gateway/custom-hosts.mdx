@@ -213,6 +213,8 @@ Even for trusted hostnames, the AI Gateway blocks ports commonly used by non-HTT
 
 HTTP and HTTPS service ports (such as `80`, `443`, `8000`, `8080`, `8443`) are allowed. Ports must be between `1` and `65535`.
 
+At connection time, a blocked port can only reach public addresses. To allow a blocked port on a private host, add the exact host and port to `TRUSTED_CUSTOM_HOSTS`, in the form `<host>:<port>`. See [Entry format](#entry-format).
+
 ---
 
 ## Trusted custom hosts (allowlist)
@@ -439,11 +441,12 @@ Each entry can be:
 | `example.com` | Exact hostname only (`example.com`) |
 | `*.example.com` | Apex domain and any subdomain (`example.com`, `api.example.com`, `v1.api.example.com`, etc.) |
 | `172.31.2.45` | Exact IP literal only |
+| `<host>:<port>` | Exact host, and also allows that [blocked port](#blocked-ports) for this host only |
 | `https://example.com:8080/path` | Normalized to `example.com` |
 
 Wildcard entries (`*.domain`) are supported in `TRUSTED_CUSTOM_HOSTS`. Subdomains are **not** inherited from a bare domain entry — `example.com` does not allow `api.example.com`. To trust subdomains, add an explicit wildcard entry such as `*.example.com`.
 
-Entries with schemes, ports, or paths are normalized automatically. Wildcard entries (`*.`) cannot target IP literals.
+Entries with schemes, ports, or paths are normalized automatically. A port is kept only when it's a blocked port on an exact entry. Wildcard entries (`*.`) cannot target IP literals or all-numeric names (such as `*.0.0.1`), and cannot allow a blocked port. Those entries are ignored.
 
 When `localhost` is trusted, subdomains ending in `.localhost` (e.g., `api.localhost`) are also allowed.
 
@@ -455,7 +458,7 @@ Cloud metadata endpoints, metadata FQDN suffixes, and wildcard DNS rebinding dom
 
 Even for trusted hosts, the AI Gateway enforces:
 
-- **Port range** — The port must be between `1` and `65535`, and must not be on the blocked-ports list
+- **Port range** — The port must be between `1` and `65535`, and must not be on the blocked-ports list unless the exact `host:port` is in `TRUSTED_CUSTOM_HOSTS`
 - **Host-only matching** — Only the hostname or IP is checked against the allowlist, not the full URL
 - **IP literals are exact-match only** — Trusting `127.0.0.1` does not unlock `x.127.0.0.1`
 - **Subdomains require a wildcard** — Trusting `example.com` does not unlock `api.example.com`; add `*.example.com` to cover subdomains
