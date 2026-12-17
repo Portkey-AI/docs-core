@@ -35,6 +35,7 @@ The allowlist is checked against the **hostname in the upstream URL**. When the 
 | `http://mcp.example.net:8000/mcp` | `mcp.example.net` |
 | Several hosts under `example.net` (`mcp.example.net`, `docs.example.net`) | `*.example.net` |
 | `http://10.110.2.26:8000/mcp` | `10.110.2.26` |
+| `http://search.example.net:9200` ([blocked port](/aigw/product/ai-gateway/custom-hosts#blocked-ports)) | `search.example.net:9200` |
 
 <Warning>
 The error message names the resolved IP (`resolves to 10.110.2.26, which is blocked`), but the fix is to trust the **hostname** shown before it. Copy the hostname straight from the error or the MCP Registry URL. A single-character typo leaves the host blocked.
@@ -44,7 +45,9 @@ Other rules to keep in mind:
 
 - **Setting the variable replaces the defaults.** When `NODE_ENV` is `production`, the allowlist is empty until you set it. If you still need `localhost`, `127.0.0.1`, `::1`, or `host.docker.internal`, include them in your list.
 - **A bare domain doesn't cover its subdomains.** `example.net` doesn't trust `mcp.example.net`. Use `*.example.net` to trust the domain and all of its subdomains.
-- **Some destinations can never be trusted.** Cloud metadata endpoints, metadata hostname suffixes such as `cluster.local`, and non-HTTP ports such as `5432` stay blocked even when listed. See [Custom hosts](/aigw/product/ai-gateway/custom-hosts#blocked-host-patterns) for the full list.
+- **Blocked ports need the exact `<host>:<port>`.** Non-HTTP ports such as `5432` stay blocked on private addresses unless the entry names that exact host and port, for example `db.example.net:5432`. A port on a wildcard entry is ignored. See [Blocked ports](/aigw/product/ai-gateway/custom-hosts#blocked-ports).
+- **The egress allowlist isn't enough on its own.** An [egress allowlist](/aigw/product/administration/egress-allowlist) entry such as `10.0.0.5:5432` lets the URL be saved, but the gateway still refuses the connection until `TRUSTED_CUSTOM_HOSTS` has the matching `<host>:<port>` entry.
+- **Some destinations can never be trusted.** Cloud metadata endpoints and metadata hostname suffixes such as `cluster.local` stay blocked even when listed. See [Custom hosts](/aigw/product/ai-gateway/custom-hosts#blocked-host-patterns) for the full list.
 
 ## Set `TRUSTED_CUSTOM_HOSTS`
 
@@ -143,7 +146,8 @@ A successful response returns the server's capabilities, and the Observability l
 | `printenv` shows the old value | Containers weren't restarted, or not every config file was updated | Update every file for your deployment type and recreate the containers |
 | `printenv` prints nothing | Variable set on the wrong service or in the wrong block | Set it on the gateway service, under `environment.data` (Helm) or `environment_variables.gateway` (Terraform) |
 | `localhost` or `host.docker.internal` stopped working | Your value replaced the defaults | Add the defaults back to the list |
-| Hostname trusted but still blocked | The destination is always blocked (metadata endpoint, blocked suffix, or blocked port) | Expose the service on a different hostname or an HTTP port. See [Custom hosts](/aigw/product/ai-gateway/custom-hosts#blocked-host-patterns). |
+| Hostname trusted but still blocked on a non-HTTP port | The port is on the blocked-ports list and the entry doesn't name it | Add the exact `<host>:<port>`, for example `db.example.net:5432`. See [Blocked ports](/aigw/product/ai-gateway/custom-hosts#blocked-ports). |
+| Hostname trusted but still blocked | The destination is always blocked (metadata endpoint or blocked suffix) | Expose the service on a different hostname. See [Custom hosts](/aigw/product/ai-gateway/custom-hosts#blocked-host-patterns). |
 
 ## Related
 

@@ -27,7 +27,7 @@ Now, **every** user-supplied host must be on the allowlist, public or private. B
 | Before | Now |
 |:-------|:----|
 | Public hosts (e.g. `llm.example.com`) were accepted automatically | Public hosts must be on the allowlist |
-| Private and internal hosts (e.g. `10.0.0.5`) needed an allowlist entry | Private and internal hosts still need an allowlist entry |
+| Private and internal hosts (e.g. `10.0.0.5`) needed an allowlist entry | Private IPs need an entry that names their port (e.g. `10.0.0.5:8080`) |
 | Cloud metadata and other unsafe destinations were always blocked | Still always blocked, and still can't be allowlisted |
 
 ## Where the Allowlist Applies
@@ -57,6 +57,12 @@ The allowlist covers every place where a user enters a URL that the AI Gateway l
 | **MCP server authentication** | OAuth authorization, token, registration, and revocation endpoints; client-credentials token endpoint; JWT validation JWKS URI(s) and introspection endpoint; ID-JAG issuer |
 | **Agents** | Agent URL |
 
+### Secret References
+
+| Where | URL fields checked |
+|:------|:-------------------|
+| **[Secret references](/aigw/product/enterprise-offering/secret-references)** | HashiCorp Vault address (`vault_addr`), Azure Key Vault URL (`azure_vault_url`) |
+
 ### Organisation Settings
 
 | Where | URL fields checked |
@@ -68,6 +74,10 @@ The allowlist covers every place where a user enters a URL that the AI Gateway l
 <Note>
   The AI Gateway's own hosted gateway URLs are always allowed, so they don't need an allowlist entry.
 </Note>
+
+### Unchanged URLs
+
+The allowlist is checked when a URL is added or changed. Updating other fields of a resource doesn't check its saved URLs again, even if the host has since been removed from the allowlist. A saved URL moved into a different field is checked like a new one.
 
 ## Managing the Allowlist
 
@@ -102,20 +112,23 @@ curl -X POST "https://api.apps.paloaltonetworks.com/ai_gw/admin/v2/egress-allowl
 
 ## Entry Format
 
-Each entry is a **hostname pattern**, not a URL. Don't include a scheme, port, path, or credentials.
+Each entry is a **hostname pattern**, optionally followed by a port. Don't include a scheme, path, or credentials.
 
 | Entry | Matches | Doesn't match |
 |:------|:--------|:--------------|
 | `llm.example.com` | `llm.example.com` only | `api.llm.example.com`, `example.com` |
 | `*.example.com` | `example.com` and any subdomain (`api.example.com`, `v1.api.example.com`) | `notexample.com`, `example.com.attacker.net` |
-| `10.0.0.5` | The IP address `10.0.0.5` only | Other addresses in `10.0.0.0/8` |
+| `10.0.0.5:8080` | The private IP `10.0.0.5` on port `8080` only | Other ports on `10.0.0.5`, other addresses in `10.0.0.0/8` |
 
 A few rules to keep in mind:
 
 - **Match the hostname in the URL.** For `https://mcp.example.net/mcp`, add `mcp.example.net`. Adding only the IP it resolves to doesn't work.
 - **Subdomains need a wildcard.** `example.com` doesn't cover `api.example.com`. Add `*.example.com` to cover the domain and all of its subdomains.
 - **No wildcards on IP addresses.** `*.10.0.0.5` is rejected, and IP ranges (CIDR) aren't supported. Add each address on its own.
-- **Ports aren't part of the entry.** An entry for `llm.example.com` covers that host on any valid port.
+- **Private IPs need a port.** A private or internal IP is trusted only on the port in its entry. A URL without a port uses `443` for `https` and `80` for `http`, so `https://10.0.0.5` needs `10.0.0.5:443`.
+- **Hostnames and public IPs cover every port.** An entry for `llm.example.com` covers that host on any valid port.
+- **Blocked ports need the exact port.** On a private IP, ports used by internal services (such as `22`, `5432`, `6379`, and `9200`) are refused unless the entry names that port. Public hosts can use them. See [Blocked ports](/aigw/product/ai-gateway/custom-hosts#blocked-ports).
+- **No ports on wildcards.** `*.example.com:443` is rejected.
 - **Entries aren't case-sensitive** and duplicates are rejected.
 
 ### Entries That Can't Be Added
@@ -124,6 +137,12 @@ Some destinations are never allowed, and they're rejected if you try to add them
 
 - Cloud metadata endpoints such as `169.254.169.254` and `metadata.google.internal`, including their subdomains
 - Wildcard DNS services that resolve to arbitrary IPs, such as `nip.io` and `sslip.io`
+- A private or internal IP without a port, such as `10.0.0.5`
+- A wildcard with a port, such as `*.example.com:443`
+
+<Warning>
+  Entries for a private IP without a port, including ones added before ports were required, no longer match any URL. Re-add them with the port they're used on. Saved resources that use them keep working until their URL changes.
+</Warning>
 
 An allowlist entry doesn't override the other URL safety checks. A URL that points to an allowlisted host is still rejected if it embeds credentials, uses an obfuscated IP form, or has an invalid port. See [Custom hosts](/aigw/product/ai-gateway/custom-hosts#blocked-host-patterns) for the full list.
 
@@ -162,6 +181,9 @@ On AI Gateway SaaS, private or internal network addresses can't be reached even 
 ## Related
 
 <CardGroup cols={2}>
+  <Card title="URL Changes and Stored Secrets" icon="key" href="/aigw/product/administration/url-changes-and-stored-secrets">
+    Who can change URLs on resources that hold credentials.
+  </Card>
   <Card title="Custom Hosts" icon="server" href="/aigw/product/ai-gateway/custom-hosts">
     Route to your own model endpoints and see the full list of blocked destinations.
   </Card>
