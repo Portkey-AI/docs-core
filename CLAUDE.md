@@ -21,3 +21,7 @@ mint dev
 - Use kebab-case for file names: `my-new-page.mdx`
 - Index pages for sections are named after the section: `observability.mdx` (not `index.mdx`)
 - Sub-features go in folders: `/observability/logs.mdx`
+
+## Screenshot Policy
+
+All documentation screenshots and recordings must come from a clean synthetic tenant with no customer names, real credentials, IPs, cloud account/subscription IDs, or employee handles. See [`aigw/scripts/screenshot-policy.md`](aigw/scripts/screenshot-policy.md) and run `python3 aigw/scripts/check_screenshots.py <path>` before opening a PR.
