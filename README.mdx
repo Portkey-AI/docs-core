@@ -20,7 +20,7 @@ To contribute or preview the documentation locally:
 ```bash
 git clone https://github.com/portkey-ai/docs-core.git
 cd docs-core
-````
+```
 
 ### 2. Install Mintlify CLI
 
@@ -43,6 +43,61 @@ mint dev
 ```
 
 This will start a local server so you can preview your changes as you edit.
+
+---
+
+## Repository Structure
+
+This repository hosts two main documentation trees (plus a deprecated legacy tree) configured as versions in `docs.json`:
+
+- **Main Portkey Docs (repository root):** Hand-authored `.mdx` pages under `introduction/`, `product/`, `integrations/`, `self-hosting/`, `api-reference/`, `guides/`, `changelog/`, `help-center/`, and `support/`. These map to the **Latest** version in `docs.json`.
+- **Prisma AIRS AI Gateway Docs (`aigw/`):** A parallel documentation tree for Prisma AIRS (`aigw/introduction/`, `aigw/product/`, `aigw/integrations/`, `aigw/self-hosting/`, `aigw/api-reference/`, `aigw/guides/`, `aigw/help-center/`, `aigw/support/`, plus helper scripts in `aigw/scripts/`). These map to the **Prisma AIRS** version in `docs.json`. Non-page planning artifacts under `aigw/_project/` are excluded from Mintlify builds via `.mintignore`.
+- **Legacy Virtual Keys Docs (`virtual_key_old/`):** Deprecated documentation mapped to the **Virtual Keys (Deprecated)** version in `docs.json`.
+
+### File Naming Conventions
+
+- Use kebab-case for file names (for example, `my-new-page.mdx`).
+- Name section index pages after the section (for example, `observability.mdx`, not `index.mdx`).
+- Place sub-features in matching folders (for example, `observability/logs.mdx` or `aigw/product/observability/logs.mdx`).
+
+---
+
+## Navigation (`docs.json`)
+
+`docs.json` is the single source of truth for versions, tabs, navigation groups, and page hierarchy across all trees:
+
+- **Latest:** Routes root-level `.mdx` paths (such as `product/ai-gateway/...` and `api-reference/...`) across its tabs (`Docs`, `Integrations`, `Gateway APIs`, `Admin APIs`, `Cookbooks`, `Changelog`, `Help Center`).
+- **Prisma AIRS:** Routes `aigw/...` paths across its tabs (`Docs`, `Integrations`, `Self-Hosting`, `Gateway APIs`, `Admin APIs`, `Changelog`, `Help Center`), while sharing root changelog pages (`changelog/enterprise`, `changelog/data-service`).
+- **Spec-backed API groups (Prisma AIRS):** Under the Prisma AIRS **Gateway APIs** (`Inference`) and **Admin APIs** (`Gateway Configuration`, `Providers and Credentials`, `MCP`, `Administration`, `Observability`) tabs, the six spec-backed groups list explicit `"METHOD /path"` operation entries referencing `PaloAltoNetworks/openapi`'s `openapi.yaml` with `directory: "aigw/api-reference"`. Do not edit those generated operation lists by hand or add a Mintlify-unsupported `tag` key.
+
+When adding a new page:
+
+1. Create the `.mdx` file in the appropriate tree (root for **Latest**, `aigw/` for **Prisma AIRS**) with frontmatter containing `title` (and optional `description`).
+2. Register the page path (without `.mdx`) in the matching version, tab, and group in `docs.json`.
+3. Preview locally with `mint dev`.
+
+---
+
+## Automated Checks and CI Workflows
+
+Pull requests and scheduled jobs run GitHub Actions workflows in `.github/workflows/`:
+
+### OpenAPI Specification Validation (`.github/workflows/openapi-validate.yml`)
+
+- **Trigger:** Runs on every `pull_request`.
+- **What it checks:** Installs `openapi-spec-validator` and validates `openapi.yaml` at the repository root. Note that this repository currently does not store a root `openapi.yaml` (Prisma AIRS API references fetch `openapi.yaml` from `PaloAltoNetworks/openapi`), so this workflow validates a root `openapi.yaml` only when present and fails if it is missing or invalid.
+
+### API Reference Navigation Sync (`.github/workflows/sync-api-nav.yml`)
+
+- **Trigger:** Runs on every `pull_request`, daily at `06:00 UTC` (`schedule`), on `repository_dispatch` (`spec-updated`), and via manual `workflow_dispatch`.
+- **What it checks and synchronizes:** Runs `aigw/scripts/sync_api_nav.py` against `docs-navigation.json` from `PaloAltoNetworks/openapi@main` to keep the six spec-backed API groups in the **Prisma AIRS** version of `docs.json` aligned with the OpenAPI spec:
+  - **On pull requests (`check` job):** Compares `docs.json` against the upstream navigation fragment without modifying files. Fails if any spec-backed group has drifted, if a fragment group has no matching spec-backed group in `docs.json`, if a spec-backed group was dropped upstream, or if a stray `tag` key appears alongside `openapi`.
+  - **On schedule or dispatch (`apply` job):** Runs `python3 aigw/scripts/sync_api_nav.py --apply` to update only the `pages` arrays of the six spec-backed API groups (leaving tabs, versions, group order, guides, and theming untouched) and opens a PR on branch `chore/sync-api-nav`.
+- **Run locally:**
+  ```bash
+  python3 aigw/scripts/sync_api_nav.py           # compare only
+  python3 aigw/scripts/sync_api_nav.py --apply   # sync docs.json from upstream
+  ```
 
 ---
 
