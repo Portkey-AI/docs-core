@@ -48,17 +48,17 @@ touch values.yaml
 imageCredentials:
   - name: portkey-enterprise-registry-credentials
     create: true
-    registry: https://index.docker.io/v1/
+    registry: https://registry.portkey.ai
     username: <PROVIDED BY PORTKEY>
     password: <PROVIDED BY PORTKEY>
 
 images:
   gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
+    repository: "registry.portkey.ai/airsgw/gateway_enterprise"
     pullPolicy: Always
     tag: "latest"
   dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
+    repository: "registry.portkey.ai/airsgw/data-service"
     pullPolicy: Always
     tag: "latest"
   redisImage:
@@ -71,9 +71,26 @@ environment:
   data:
     ANALYTICS_STORE: control_plane
     SERVICE_NAME: <SERVICE_NAME>                       # Specify a name for the service
-    PORTKEY_CLIENT_AUTH: <PROVIDED BY PORTKEY>
-    ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>           # This is obtained after signing up for a Portkey account.
+    PORTKEY_CLIENT_AUTH: <CLIENT_AUTH_KEY>             # SCM-issued client auth key
+    ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>           # Your Strata Cloud Manager Organisation ID
+    ALBUS_BASEPATH: "https://mp.us.prod.airs-gw.portkey.ai/api"   # Management Plane URL for your region (see below)
+    CONTROL_PLANE_BASEPATH: "https://aigw.portkey.ai/v1"          # Control Plane URL for your region (see below)
 ```
+
+<Note>
+For a Strata Cloud Manager tenant in Germany (EU), pull the images from `euw10.registry.aigw.prismaairs.com` instead of `registry.portkey.ai`. Set `registry` under `imageCredentials` to `https://euw10.registry.aigw.prismaairs.com`, and change the registry host in each `repository` value to `euw10.registry.aigw.prismaairs.com`.
+</Note>
+
+Set `ALBUS_BASEPATH` and `CONTROL_PLANE_BASEPATH` to the region of your Strata Cloud Manager tenant. A gateway that points at the wrong region shows as unhealthy in Strata Cloud Manager.
+
+| Region | `ALBUS_BASEPATH` | `CONTROL_PLANE_BASEPATH` |
+|:-------|:-----------------|:-------------------------|
+| United States | `https://mp.us.prod.airs-gw.portkey.ai/api` | `https://aigw.portkey.ai/v1` |
+| Germany (EU) | `https://euw10.aigw-mp.prismaairs.com/api` | `https://euw10.aigw.prismaairs.com/v1` |
+
+<Note>
+Set both variables in every `values.yaml`, including the samples later on this page. The data service does not use the chart's default for `ALBUS_BASEPATH`. If the `values.yaml` you downloaded during [Gateway Registration](/aigw/self-hosting/hybrid-deployments/gateway-registration) has values for these variables, use those.
+</Note>
 
 ## Configure Components
 Based on the choice of components and their configuration update the `values.yaml`.
@@ -109,7 +126,7 @@ No additional permissions or network configurations are required.
 environment:
   data:
     CACHE_STORE: redis
-    REDIS_URL: "redis://redis:6379"
+    REDIS_URL: "redis://airs-gw-redis:6379"   # <release-name>-redis
     REDIS_TLS_ENABLED: "false"
 ```
 
@@ -316,12 +333,12 @@ GCP Load Balancer Controller provides additional annotations (like TLS, custom h
 
 ## Deploying AI Gateway
 ```sh
-# Add the Portkey AI Gateway helm repository
-helm repo add portkey-ai https://portkey-ai.github.io/helm
+# Add the AIRS AI Gateway helm repository
+helm repo add airs-gw https://portkey-ai.github.io/airs-gw-helm
 helm repo update
 
 # Install the chart
-helm upgrade --install portkey-ai portkey-ai/gateway -f ./values.yaml -n ${NAMESPACE} --create-namespace
+helm upgrade --install airs-gw airs-gw/airs-gw -f ./values.yaml -n ${NAMESPACE} --create-namespace
 ```
 
 ## Verify the deployment
@@ -406,8 +423,8 @@ This allows the gateway to access LLMs hosted both within your VPC and externall
 #### Over the Internet
 
 Ensure Gateway has access to following endpoints over the internet.
-- `https://aigw.portkey.ai`
-- `https://albus.portkey.ai`
+- United States: `https://aigw.portkey.ai` and `https://mp.us.prod.airs-gw.portkey.ai`
+- Germany (EU): `https://euw10.aigw.prismaairs.com` and `https://euw10.aigw-mp.prismaairs.com`
 
 ### Inbound Connectivity (Management Plane to Data Plane)
 
@@ -426,7 +443,7 @@ To integrate the Management Plane with the Data Plane, contact the Palo Alto Net
 
 ## Uninstalling AI Gateway
 ```sh
-helm uninstall portkey-ai -n ${NAMESPACE}
+helm uninstall airs-gw -n ${NAMESPACE}
 ```
 
 ## Setting up IAM Permission
@@ -518,11 +535,11 @@ The following sample `values.yaml` shows how to configure the built-in Redis cac
 ```yaml
 images:
   gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
+    repository: "registry.portkey.ai/airsgw/gateway_enterprise"
     pullPolicy: Always
     tag: "latest"
   dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
+    repository: "registry.portkey.ai/airsgw/data-service"
     pullPolicy: Always
     tag: "latest"
   redisImage:
@@ -532,7 +549,7 @@ images:
 imageCredentials:
   - name: portkeyenterpriseregistrycredentials
     create: true
-    registry: https://index.docker.io/v1/
+    registry: https://registry.portkey.ai
     username: <DOCKER_USERNAME>
     password: <DOCKER_PASSWORD>
 
@@ -551,11 +568,13 @@ environment:
     SERVICE_NAME: gateway
     PORTKEY_CLIENT_AUTH: <CLIENT_AUTH>
     ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>
+    ALBUS_BASEPATH: "https://mp.us.prod.airs-gw.portkey.ai/api"   # Set for your region
+    CONTROL_PLANE_BASEPATH: "https://aigw.portkey.ai/v1"          # Set for your region
     PORT: "8787"
 
     # Built-in Redis
     CACHE_STORE: redis
-    REDIS_URL: "redis://redis:6379"
+    REDIS_URL: "redis://airs-gw-redis:6379"   # <release-name>-redis
     REDIS_TLS_ENABLED: "false"
 
     # GCS with Workload Identity
@@ -579,17 +598,17 @@ The following sample `values.yaml` shows how to configure Google Memorystore for
 ```yaml
 images:
   gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
+    repository: "registry.portkey.ai/airsgw/gateway_enterprise"
     pullPolicy: Always
     tag: "latest"
   dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
+    repository: "registry.portkey.ai/airsgw/data-service"
     pullPolicy: Always
     tag: "latest"
 imageCredentials:
   - name: portkeyenterpriseregistrycredentials
     create: true
-    registry: https://index.docker.io/v1/
+    registry: https://registry.portkey.ai
     username: <DOCKER_USERNAME>
     password: <DOCKER_PASSWORD>
 
@@ -608,6 +627,8 @@ environment:
     SERVICE_NAME: gateway
     PORTKEY_CLIENT_AUTH: <CLIENT_AUTH>
     ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>
+    ALBUS_BASEPATH: "https://mp.us.prod.airs-gw.portkey.ai/api"   # Set for your region
+    CONTROL_PLANE_BASEPATH: "https://aigw.portkey.ai/v1"          # Set for your region
     PORT: "8787"
 
     # Google Memorystore
@@ -643,11 +664,11 @@ The following sample `values.yaml` shows how to configure the built-in Redis cac
 ```yaml
 images:
   gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
+    repository: "registry.portkey.ai/airsgw/gateway_enterprise"
     pullPolicy: Always
     tag: "latest"
   dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
+    repository: "registry.portkey.ai/airsgw/data-service"
     pullPolicy: Always
     tag: "latest"
   redisImage:
@@ -657,7 +678,7 @@ images:
 imageCredentials:
   - name: portkeyenterpriseregistrycredentials
     create: true
-    registry: https://index.docker.io/v1/
+    registry: https://registry.portkey.ai
     username: <DOCKER_USERNAME>
     password: <DOCKER_PASSWORD>
 
@@ -674,11 +695,13 @@ environment:
     SERVICE_NAME: gateway
     PORTKEY_CLIENT_AUTH: <CLIENT_AUTH>
     ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>
+    ALBUS_BASEPATH: "https://mp.us.prod.airs-gw.portkey.ai/api"   # Set for your region
+    CONTROL_PLANE_BASEPATH: "https://aigw.portkey.ai/v1"          # Set for your region
     PORT: "8787"
 
     # Built-in Redis
     CACHE_STORE: redis
-    REDIS_URL: "redis://redis:6379"
+    REDIS_URL: "redis://airs-gw-redis:6379"   # <release-name>-redis
     REDIS_TLS_ENABLED: "false"
 
     # GCS with HMAC keys
@@ -702,11 +725,11 @@ The following sample `values.yaml` shows how to deploy both AI Gateway and MCP G
 ```yaml
 images:
   gatewayImage:
-    repository: "docker.io/portkeyai/gateway_enterprise"
+    repository: "registry.portkey.ai/airsgw/gateway_enterprise"
     pullPolicy: Always
     tag: "latest"
   dataserviceImage:
-    repository: "docker.io/portkeyai/data-service"
+    repository: "registry.portkey.ai/airsgw/data-service"
     pullPolicy: Always
     tag: "latest"
   redisImage:
@@ -716,7 +739,7 @@ images:
 imageCredentials:
   - name: portkeyenterpriseregistrycredentials
     create: true
-    registry: https://index.docker.io/v1/
+    registry: https://registry.portkey.ai
     username: <DOCKER_USERNAME>
     password: <DOCKER_PASSWORD>
 
@@ -735,6 +758,8 @@ environment:
     SERVICE_NAME: gateway
     PORTKEY_CLIENT_AUTH: <CLIENT_AUTH>
     ORGANISATIONS_TO_SYNC: <ORGANISATION_ID>
+    ALBUS_BASEPATH: "https://mp.us.prod.airs-gw.portkey.ai/api"   # Set for your region
+    CONTROL_PLANE_BASEPATH: "https://aigw.portkey.ai/v1"          # Set for your region
     PORT: "8787"
     SERVER_MODE: "all"
     MCP_PORT: "8788"
@@ -742,7 +767,7 @@ environment:
 
     # Built-in Redis
     CACHE_STORE: redis
-    REDIS_URL: "redis://redis:6379"
+    REDIS_URL: "redis://airs-gw-redis:6379"   # <release-name>-redis
     REDIS_TLS_ENABLED: "false"
 
     # GCS with Workload Identity
