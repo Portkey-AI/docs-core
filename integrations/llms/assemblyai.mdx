@@ -1,0 +1,286 @@
+---
+title: "AssemblyAI"
+description: "Use AssemblyAI's speech-to-text, text-to-speech, LLM Gateway chat, and decisions models through Portkey's AI Gateway."
+---
+
+Portkey provides a robust and secure gateway to use [AssemblyAI](https://www.assemblyai.com) through a single, unified API. With Portkey you get routing, fallbacks, retries, caching, guardrails, observability, and cost tracking on every AssemblyAI request, while your AssemblyAI credentials stay securely stored in the [Model Catalog](/product/model-catalog).
+
+## Supported Endpoints
+
+| Endpoint | Portkey route | Streaming |
+|:---|:---|:---:|
+| [Chat Completions](/product/ai-gateway/chat-completions) | `POST /v1/chat/completions` | ✅ |
+| [Decisions](/product/ai-gateway/decisions-api) | `POST /v1/decisions` | ❌ |
+| [Speech to Text](/product/ai-gateway/multimodal-capabilities/speech-to-text) | `POST /v1/audio/transcriptions` | ❌ |
+| [Text to Speech](/product/ai-gateway/multimodal-capabilities/text-to-speech) | `POST /v1/audio/speech` | ✅ |
+| [Realtime](/product/ai-gateway/realtime-api) (speech-to-text and text-to-speech over WebSocket) | `GET /v1/realtime` | — |
+| Native AssemblyAI APIs (passthrough) | `/v1/proxy/*` | — |
+
+<Note>
+  Translations (`/v1/audio/translations`), embeddings, legacy text completions, and image generation are not supported for AssemblyAI. Translation requests return a `400` that points to `/v1/audio/transcriptions`.
+</Note>
+
+## Add Provider in Model Catalog
+
+1. Go to [**Model Catalog → Add Provider**](https://app.portkey.ai/model-catalog/providers).
+2. Select **AssemblyAI**.
+3. Enter your AssemblyAI API key.
+4. Name your provider (e.g., `assemblyai`).
+
+<Note>
+  AssemblyAI authenticates with the raw API key in the `Authorization` header. Paste your key as shown in the AssemblyAI dashboard. Portkey sends it without a `Bearer` prefix.
+</Note>
+
+<Card title="Complete Setup Guide" icon="book" href="/product/model-catalog">
+  See all setup options and detailed configuration instructions
+</Card>
+
+## Model Names
+
+Pass the ID exactly as AssemblyAI lists it in `model`, and select the provider with the `x-portkey-provider` header (or the `provider` SDK option) set to `@your-provider-slug`. A leading `assemblyai/` prefix on the model is stripped.
+
+| Model ID | Used with |
+|:---|:---|
+| `gemini-2.5-flash`, `claude-sonnet-4-6`, `gpt-5` | Chat Completions |
+| `jev-1.13.0` | Decisions |
+| `universal-3-6-pro` (default), `universal-3-5-pro` | Speech to Text |
+| `assemblyai-tts-1` (default), `assemblyai-tts-en`, `assemblyai-tts-es`, `assemblyai-tts-de`, `assemblyai-tts-it`, `assemblyai-tts-pt`, `assemblyai-tts-fr` | Text to Speech |
+
+Chat Completions and Decisions run through the AssemblyAI LLM Gateway, so the model name is passed through as-is. See the [AssemblyAI LLM Gateway documentation](https://www.assemblyai.com/docs/llm-gateway/chat-completions) for the full list of chat models.
+
+Replace `@assemblyai` in the examples with the slug you chose in the Model Catalog.
+
+## Chat Completions
+
+<CodeGroup>
+```python Python icon="python"
+from portkey_ai import Portkey
+
+portkey = Portkey(
+    api_key="PORTKEY_API_KEY",
+    provider="@assemblyai"
+)
+
+response = portkey.chat.completions.create(
+    model="gemini-2.5-flash",
+    messages=[{"role": "user", "content": "Hi"}]
+)
+
+print(response.choices[0].message.content)
+```
+
+```js Javascript icon="square-js"
+import Portkey from 'portkey-ai'
+
+const portkey = new Portkey({
+    apiKey: "PORTKEY_API_KEY",
+    provider: "@assemblyai"
+})
+
+const response = await portkey.chat.completions.create({
+    model: "gemini-2.5-flash",
+    messages: [{ role: "user", content: "Hi" }]
+})
+
+console.log(response.choices[0].message.content)
+```
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @assemblyai" \
+  -d '{
+    "model": "gemini-2.5-flash",
+    "messages": [{ "role": "user", "content": "Hi" }]
+  }'
+```
+</CodeGroup>
+
+Portkey forwards the standard OpenAI chat parameters as-is. `model` is optional on the gateway. `developer` messages are sent as `system` messages, and if both `max_tokens` and `max_completion_tokens` are sent, `max_completion_tokens` is used.
+
+AssemblyAI can split one assistant turn across several choices and has no `n` parameter, so Portkey merges the upstream choices into a single `choices[0]` with the text concatenated and the tool calls collected.
+
+### AssemblyAI-specific parameters
+
+Portkey forwards these AssemblyAI LLM Gateway fields as-is: `cache_control`, `prompt`, `transcript_id`, `aai_prompt`, `prompt_replacements`, `model_region`, `fallbacks`, `fallback_config`, and `post_processing_steps`.
+
+<Note>
+  Streamed chat responses pass through as sent by AssemblyAI, and token usage is logged as zero for streamed requests.
+</Note>
+
+## Decisions
+
+AssemblyAI serves Jev models through its LLM Gateway. They return a typed judgment (a probability, a choice, or a score) instead of generated text.
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/decisions \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @assemblyai" \
+  -d '{
+    "model": "jev-1.13.0",
+    "state": "Help! My payouts have been failing for 3 days.",
+    "questions": {
+      "is_urgent": {
+        "type": "noul",
+        "instructions": "Does this convey urgency?"
+      },
+      "department": {
+        "type": "choice",
+        "instructions": "Which team should handle this?",
+        "criteria": {
+          "billing": "Payments, refunds",
+          "technical": "Bugs, outages",
+          "sales": "Pricing, upgrades"
+        }
+      }
+    }
+  }'
+```
+
+Both the Jev shape (`state` and a `questions` map) and the OpenAI shape (`input` and a `questions` array) are accepted, and mixing the two returns a `400`. Besides the standard fields, Portkey forwards `model_region`, `fallbacks`, `fallback_config`, and `prompt_cache_key`. `safety_identifier` is not sent to AssemblyAI. See the [Decisions API](/product/ai-gateway/decisions-api) for the full request and response format.
+
+<Note>
+  `/v1/decisions` does not support streaming.
+</Note>
+
+## Speech to Text
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/audio/transcriptions \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @assemblyai" \
+  -F file="@recording.mp3" \
+  -F model="universal-3-6-pro"
+```
+
+`/v1/audio/transcriptions` calls the AssemblyAI Sync API and requires `multipart/form-data` with a `file` field. Supported fields: `file`, `model`, `language`, `language_codes`, `prompt`, and `keyterms_prompt`.
+
+- `model` defaults to `universal-3-6-pro` if omitted.
+- `language` is sent as a single language code. `language_codes` takes a repeated key or a comma-separated list and takes precedence over `language`.
+- `keyterms_prompt` takes a repeated key and is sent as an array.
+- Other form fields are ignored.
+
+The response is `{ "text": "...", "usage": { "type": "duration", "seconds": ... } }`.
+
+`response_format` accepts `json` only. `verbose_json`, `timestamp_granularities[]`, and `stream` return a `400`. For timestamps, call the Sync API through the native passthrough with `POST /v1/proxy/v1/transcribe`, the `x-portkey-assemblyai-service: sync` header, and `{"timestamps": true}` in the `config` form field of the request.
+
+Audio over the Sync limits (20 minutes, 256 MB) returns a `413`. Submit those files as an async job through the native passthrough, as shown in [Native AssemblyAI APIs](#native-assemblyai-apis).
+
+Transcription is billed per minute of audio. The gateway uses the `x-portkey-audio-file-duration` header (in milliseconds) when you send it.
+
+## Text to Speech
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @assemblyai" \
+  -d '{
+    "model": "assemblyai-tts-1",
+    "input": "Hello from AssemblyAI.",
+    "voice": "alloy"
+  }' \
+  --output speech.mp3
+```
+
+`model`, `input`, and `voice` are required. `model` defaults to `assemblyai-tts-1`, and `voice` defaults to `alloy` only when `voice_id` is not set. Optional fields are `response_format`, `speed`, `stream_format`, `language`, `sample_rate`, `voice_id`, `extend_biometric_consent`, and `word_boundaries`.
+
+To stream, send `"stream_format": "sse"`. The `stream` parameter is not supported and returns a `400`.
+
+AssemblyAI bills speech per spoken character, so cost is calculated from the characters in the input unless the response reports a billed count.
+
+## Realtime
+
+`GET /v1/realtime` proxies a WebSocket to AssemblyAI. The `x-portkey-assemblyai-service` header selects the upstream:
+
+| Service | Upstream | Use for |
+|:---|:---|:---|
+| `streaming` (default) | `/v3/ws` on the streaming host | Streaming speech-to-text |
+| `tts` | `/v1/ws` on the TTS host | Streaming text-to-speech |
+
+Any other service value returns a `400`. Query parameters are forwarded to AssemblyAI, except `token`, which is stripped. Credentials are sent only in the `Authorization` header, so connect from a server and do not put the AssemblyAI key in the URL. Realtime sessions are not summarized or priced in Portkey logs.
+
+## Native AssemblyAI APIs
+
+`/v1/proxy/*` forwards any other AssemblyAI API as a passthrough. Send the full AssemblyAI path after `/v1/proxy`, and select the AssemblyAI service with the `x-portkey-assemblyai-service` header (default `api`). For example, submit an async transcription job:
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/proxy/v2/transcript \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @assemblyai" \
+  -d '{
+    "audio_url": "https://example.com/recording.mp3"
+  }'
+```
+
+Poll the job with `GET /v1/proxy/v2/transcript/{id}`.
+
+<Note>
+  AssemblyAI has no idempotency key, so a retried job submission creates a duplicate job. Do not configure retries on job submission or caching on polls, and keep the same provider and region for submit and poll.
+</Note>
+
+## Region and Service Routing
+
+Set the AssemblyAI region with the `x-portkey-assemblyai-region` header (`us` or `eu`). Without it, the gateway uses AssemblyAI's default hosts. Invalid values return a `400`.
+
+Each unified route uses a fixed AssemblyAI service. `/v1/proxy/*` and `/v1/realtime` read the `x-portkey-assemblyai-service` header.
+
+| Service | Used by | Default host |
+|:---|:---|:---|
+| `llm` | Chat Completions, Decisions | `llm-gateway.assemblyai.com` |
+| `sync` | Speech to Text | `sync.assemblyai.com` |
+| `tts` | Text to Speech, Realtime | `tts.us.assemblyai.com` |
+| `streaming` | Realtime | `streaming.assemblyai.com` |
+| `api` | `/v1/proxy/*` (default) | `api.assemblyai.com` |
+| `dictation`, `token` | `/v1/proxy/*` | `dictation.assemblyai.com`, `token.assemblyai.com` |
+
+With `eu`, hosts move to their EU variants, for example `api.eu.assemblyai.com`. The text-to-speech default host is in the US. Both values can also be set in a gateway config as `assemblyai_region` and `assemblyai_service`. See [Custom Hosts](/product/ai-gateway/custom-hosts#built-in-provider-endpoints) for the full list of AssemblyAI hosts.
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @assemblyai" \
+  -H "x-portkey-assemblyai-region: eu" \
+  -d '{
+    "model": "gemini-2.5-flash",
+    "messages": [{ "role": "user", "content": "Hi" }]
+  }'
+```
+
+<Card icon="link" title="AssemblyAI API Documentation" href="https://www.assemblyai.com/docs">
+  Explore the complete AssemblyAI API documentation
+</Card>
+
+---
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Fallbacks" icon="arrow-rotate-left" href="/product/ai-gateway/fallbacks">
+    Set up fallbacks between AssemblyAI and other providers
+  </Card>
+  <Card title="Gateway Configs" icon="gear" href="/product/ai-gateway/configs">
+    Add retries, load balancing, and caching
+  </Card>
+  <Card title="Tracing" icon="chart-line" href="/product/observability/traces">
+    Trace your AssemblyAI requests
+  </Card>
+  <Card title="Add Metadata" icon="tags" href="/product/observability/metadata">
+    Add metadata to your AssemblyAI requests
+  </Card>
+</CardGroup>
+
+For complete SDK documentation:
+
+<Card title="SDK Reference" icon="code" href="/api-reference/sdk/list">
+  Complete Portkey SDK documentation
+</Card>
+
+
+import PrismaAirsCta from "/snippets/prisma-airs-cta.mdx";
+
+<PrismaAirsCta />
