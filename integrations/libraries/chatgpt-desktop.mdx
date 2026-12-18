@@ -1,5 +1,5 @@
 ---
-title: 'ChatGPT Desktop App'
+title: 'ChatGPT Desktop App (Codex)'
 description: 'Route the ChatGPT desktop app and Codex through Portkey while signing in with your ChatGPT subscription'
 ---
 
@@ -9,6 +9,10 @@ Route the ChatGPT desktop app's Codex traffic through Portkey while developers k
 - **Attribution**: tag each request with the user, team, or project that made it
 - **Guardrails**: run input and output checks on every prompt and response
 - **Governance**: rate limits and access controls through Portkey API keys
+
+<Info>
+  This setup routes **Codex** in the ChatGPT desktop app (and the Codex CLI), which reads `~/.codex/config.toml`. Regular ChatGPT conversations don't use this file and aren't routed through Portkey.
+</Info>
 
 ChatGPT workspace policies and first-party features, such as plugins, keep working because the developer's ChatGPT credential reaches OpenAI unchanged.
 
@@ -71,7 +75,7 @@ Go to [Configs](https://app.portkey.ai/configs) → **Create** and save this con
 | --- | ------- |
 | `custom_host` | Sends requests to OpenAI's ChatGPT backend instead of the OpenAI API. Codex appends `/responses` and `/models` to this path. |
 | `forward_headers` | Passes the ChatGPT workspace ID and the Codex client's user agent through to OpenAI. |
-| `request_timeout` | Fails requests that take longer than 30 seconds. Raise it for long-running agent tasks. |
+| `request_timeout` | Returns a `408` if the first response chunk doesn't arrive within 30 seconds. Once streaming starts, the timeout no longer applies. |
 
 Copy the config ID (`pc-...`) when you save it.
 
@@ -95,10 +99,12 @@ A raw provider name like `openai` counts as **inline configuration**. With [save
 2. Under **Data Plane Security Settings**, turn off **Block Inline Configs**.
 
 <Warning>
+  **Block Inline Configs** is an organization-wide setting. Turning it off lets every API key in the organization send inline providers, custom hosts, configs, and forward headers, not only the Codex key. Get approval from your security team before changing it.
+
   Organizations created on or after June 19, 2026 have **Block Inline Configs** turned on by default. Self-hosted Gateways also enforce it when `BLOCK_INLINE_CONFIG=true` is set, regardless of the organization setting.
 </Warning>
 
-## 5. Configure the ChatGPT desktop app
+## 5. Configure Codex
 
 Add Portkey as the model provider in `~/.codex/config.toml` (Windows: `%USERPROFILE%\.codex\config.toml`):
 
@@ -125,7 +131,7 @@ http_headers = { "x-portkey-api-key" = "<portkey-api-key>", "x-portkey-provider"
 
 ## 6. Verify
 
-Restart the app, sign in with ChatGPT, and send `Reply with exactly: gateway-ok`. The request should appear in [Logs](https://app.portkey.ai/logs).
+Restart the ChatGPT desktop app, open Codex, sign in with ChatGPT, and send `Reply with exactly: gateway-ok`. The request should appear in [Logs](https://app.portkey.ai/logs).
 
 ## Troubleshooting
 
@@ -137,7 +143,7 @@ Restart the app, sign in with ChatGPT, and send `Reply with exactly: gateway-ok`
 | `401` or `403` from OpenAI | The ChatGPT session expired, or `requires_openai_auth` isn't `true`. Fix the config and sign in again. |
 | Requests go to `api.openai.com` | The config isn't applied. Confirm it's attached to the API key, or send `x-portkey-config`. |
 | The `portkey` provider isn't active | `model_provider` sits below a TOML table header. Move it to the top of the file. |
-| Streaming stalls on long tasks | Raise `request_timeout` in the config. |
+| `408` before any output appears | The upstream took longer than `request_timeout` to send its first chunk. Raise it in the config. |
 
 import PrismaAirsCta from "/snippets/prisma-airs-cta.mdx";
 
