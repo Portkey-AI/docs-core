@@ -1,0 +1,138 @@
+---
+title: "Create a Signal"
+description: "Create a rule or model signal in three steps: choose how it's decided, set up its answers, and tune its advanced options."
+---
+
+Go to **AI Security → AI Gateway → Policies & Profiles → Signals** and select **Create Signal**. A signal takes three steps. Choose a template in step 1 to prefill the rest.
+
+## Step 1. Decision method
+
+<Frame caption="Step 1 of Create a Signal.">
+  <img src="/images/product/ai-gateway/signals/signals-create-decision.svg" alt="Wireframe of step 1: a template picker, a Signal Name field, and two cards to choose A Model or A Rule" />
+</Frame>
+
+1. **Signal Type (optional).** Pick a template to fill in the question, answers and rules. Everything stays editable, and the signal is your own once created. See [Templates](#templates).
+2. **Signal Name.** The name can be up to 50 characters and can contain spaces. The **key** is made from the name as you type, for example `Support Topic` becomes `support_topic`. Routing rules and logs use the key.
+3. **How is it decided?** Choose **A Model** or **A Rule**.
+4. **Continue.**
+
+<Warning>
+The key and the decision method can't be changed after the signal is created. The name can.
+</Warning>
+
+A key starts with a lowercase letter and uses lowercase letters, digits and underscores, up to 50 characters. `latest` and `default` are reserved. A key must be unique within the workspace.
+
+## Step 2. Answer setup
+
+What this step asks for depends on the decision method.
+
+<Tabs>
+  <Tab title="Model">
+    <Frame caption="Step 2 for a model signal.">
+      <img src="/images/product/ai-gateway/signals/signals-create-model.svg" alt="Wireframe of step 2 for a model signal: a Question field, an Answer type selector, and a table of answers with meanings" />
+    </Frame>
+
+    1. **Question.** One question about the request, up to 2,000 characters. It's sent to the model as written. Ask a question, don't give an instruction, and don't list the answers here.
+    2. **Answer type.** See [Answer types](#answer-types).
+    3. **Answers.** Each answer has a short value and a **Meaning**. The model chooses using the meanings, so keep them distinct. Overlapping meanings give mixed answers. The AI Gateway adds [automatic answers](#automatic-answers) for you.
+
+    Write a question and meanings that a person who hasn't seen your system could answer from the request alone.
+
+    | Weak | Strong |
+    |---|---|
+    | Question: `Classify this request.` | Question: `Which support topic is the customer asking about?` |
+    | Meaning: `billing stuff` | Meaning: `invoices, charges, plan changes` |
+  </Tab>
+  <Tab title="Rule">
+    <Frame caption="Step 2 for a rule signal.">
+      <img src="/images/product/ai-gateway/signals/signals-create-rule.svg" alt="Wireframe of step 2 for a rule signal: a Form and JSON switch, two rules each with a field, condition, value and answer, and a default answer" />
+    </Frame>
+
+    1. **Write rules with.** **Form** adds rules one field at a time. **JSON** takes all rules as one array, in the same query language that [conditional routing](/aigw/product/ai-gateway/conditional-routing) uses. Use JSON for conditions the form can't express. A rule saved as JSON that the form can't show reopens in JSON.
+    2. **Field.** What the rule reads. See [Rule fields](/aigw/product/policies/signals/rule-signals#rule-fields).
+    3. **Then answer.** The answer the signal gives when the rule matches.
+    4. **Default answer.** Choices signals only. Used when no rule matches. Yes / No signals answer `no` when no rule matches.
+
+    Rules run top to bottom, and **the first rule that matches gives the answer**. A signal can have up to 50 rules. See [Rule signals](/aigw/product/policies/signals/rule-signals).
+  </Tab>
+</Tabs>
+
+## Step 3. Advanced options
+
+Optional, and only for model signals. The defaults work for most signals.
+
+<Frame caption="Step 3 for a model signal.">
+  <img src="/images/product/ai-gateway/signals/signals-create-advanced.svg" alt="Wireframe of step 3: a model picker, a classification method selector, four Looks at options, and a timeout field" />
+</Frame>
+
+1. **Model.** Leave it on the workspace default, or pin a model for this signal. Enter `@provider/model`, or search your catalog.
+2. **Classification method.** How the model is called: **Chat Completions** or **Decisions**. Some models support both. See the [Decisions API](/aigw/product/ai-gateway/decisions-api).
+3. **Looks at.** What the model reads. It reads up to 15,000 characters of your choice.
+
+   | Option | The model reads |
+   |---|---|
+   | **The current ask** (default) | The last user message and the end of the last assistant reply |
+   | **The whole task** | Every message in the conversation so far |
+   | **Session setup** | The system prompt and instructions only |
+   | **Model input** | Every user message |
+
+4. **Timeout.** How long to wait for the model. Default 1,500 ms, maximum 2,800 ms. If the model doesn't answer in time, the signal's answer is [`error`](#automatic-answers).
+
+Select **Create Signal**.
+
+<Info>
+Each model signal adds one model call before routing, and your provider bills its tokens. The request text that **Looks at** selects is sent to the model's provider.
+</Info>
+
+## Answer types
+
+| Type | Answers | Model signal | Rule signal |
+|---|---|---|---|
+| **Choices** | A value from your list, such as `billing` | The model picks one answer from your list. | Each rule gives its own answer. |
+| **Yes / No** | `yes` or `no` | The model answers yes or no. Add a meaning for each to sharpen it. | The matching rule's answer, `yes` or `no`. In the form, a rule answers `yes`. In JSON, each rule's answer can be `yes` or `no`. A request that matches no rule answers `no`. |
+| **Score** | A whole number | The model rates the request on a scale of 2 to 10 levels. Levels are consecutive whole numbers, 0 or higher. The form numbers new levels from 0, and the Request urgency template uses 1 to 5. Describe what each level means. | Not available. |
+
+Answer values use lowercase letters, digits and underscores, and can contain one colon. Each is up to 128 characters. A signal can have up to 200 answers.
+
+## Automatic answers
+
+The AI Gateway adds answers to a model signal so a failure never looks like a decision. They're shown as **(Auto)** and can't be edited or removed.
+
+| Answer | Meaning | On |
+|---|---|---|
+| `other` | Clear what the user wants, but not listed | Choices signals only |
+| `unknown` | The model can't tell what the answer is | All model signals |
+| `error` | The model was unavailable or timed out | All model signals |
+
+A rule signal always decides. When no rule matches, a choices signal answers with its **Default answer**, which is `other` unless you set one. A yes / no signal answers `no`.
+
+## Templates
+
+Templates prefill the form. A signal created from one is an ordinary signal with no link back to the template.
+
+| Template | Decided by | Answers |
+|---|---|---|
+| **Support topic** | Model | `billing`, `technical`, `account` |
+| **User sentiment** | Model | `positive`, `neutral`, `negative` |
+| **Request urgency** | Model | A score from 1 to 5 |
+| **Is a code request** | Model | `yes`, `no` |
+| **Claude Code traffic** | Rule | `claude_code`, otherwise `other` |
+
+## Default model
+
+Model signals that don't pin a model use the workspace's default model. Set it from the **Default model** button on the Signals page.
+
+- The page shows a banner until a default is chosen, or if your LLM Catalog has no models. Add one in the [LLM Catalog](/aigw/product/catalogs/llms).
+- You can't clear the default while model signals depend on it. The dialog shows how many do.
+- A signal that pins its own model, and its own classification method, ignores the default.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Rule signals" icon="filter" href="/aigw/product/policies/signals/rule-signals">
+    Fields, conditions and request facts.
+  </Card>
+  <Card title="Apply signals to requests" icon="play" href="/aigw/product/policies/signals/manage-signals#apply-signals-to-requests">
+    Run a signal as a workspace default or from a config.
+  </Card>
+</CardGroup>

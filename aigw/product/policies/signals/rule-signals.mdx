@@ -1,0 +1,93 @@
+---
+title: "Rule Signals"
+description: "Decide a signal with rules instead of a model: read a header, a request field, the text, or a fact the AI Gateway works out about the request."
+---
+
+A rule signal answers from the request itself. It makes no model call, so it adds no cost and negligible latency.
+
+Rules run top to bottom. **The first rule that matches gives the answer.** If none match, a choices signal answers with its default answer and a yes / no signal answers `no`. A signal can have up to 50 rules. To create one, see [Create a signal](/aigw/product/policies/signals/create-a-signal).
+
+## Rule fields
+
+A rule reads one field of the request.
+
+| Field | Reads | In JSON |
+|---|---|---|
+| **Header** | A request header, by name | `headers.user-agent` |
+| **Metadata** | A key you pass in the request's [metadata](/aigw/product/observability/metadata) | `metadata.plan` |
+| **Request parameter** | A top-level field of the request body | `params.temperature` |
+| **Request fact** | A fact the AI Gateway works out from the request. See [Request facts](#request-facts). | `request.has_images` |
+| **URL path** | The request path | `url.pathname` |
+| **Last user message** | The text of the last user message | `text.last_user_message` |
+| **System prompt** | The text of the system prompt | `text.system_prompt` |
+
+## Conditions
+
+The form offers four conditions: **equals**, **does not equal**, **is one of** and **matches regex**.
+
+In JSON, use `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte` and `$regex`, and combine conditions with `$and` and `$or`. The query language is the same one [conditional routing](/aigw/product/ai-gateway/conditional-routing) uses.
+
+```json Rules (JSON)
+[
+  {
+    "query": { "headers.user-agent": { "$regex": "^claude-cli" } },
+    "then": "claude_code"
+  },
+  {
+    "query": { "headers.user-agent": { "$regex": "cursor" } },
+    "then": "cursor"
+  }
+]
+```
+
+With a default answer of `other`, this signal answers `claude_code`, `cursor` or `other`.
+
+- Regular expressions are **case-sensitive**, and inline flags such as `(?i)` don't work. Write `[Rr]efund` instead.
+- A pattern can be up to 500 characters. Patterns that risk catastrophic backtracking are rejected when you save.
+- Conditions can nest up to 5 levels.
+- To pass the matched value through as the answer, set `then` to `{{value}}`. This works only in choices signals, with a query on a single field. The value is cleaned to lowercase letters, digits and underscores. If nothing usable is left, the signal answers with its default.
+- In a yes / no signal, each rule's `then` must be `yes` or `no`. The form writes `yes` for new rules. In JSON a rule can answer `no`, which is useful to exclude a case before a broader rule matches.
+
+## Request facts
+
+Request facts need no model and no setup. Read them with the **Request fact** field.
+
+| Fact | Value |
+|---|---|
+| `request_type` | `chat_completions`, `messages`, `responses` or `other` |
+| `has_images`, `has_files`, `has_audio` | `true` or `false` |
+| `has_tools` | `true` if the request defines any tools |
+| `tool_count` | A number |
+| `wants_json` | `true` if the request asks for JSON output |
+| `is_stream` | `true` for streaming requests |
+| `reasoning_requested` | `true` if the request asks for reasoning |
+| `turn_count` | The number of user turns |
+| `input_chars` | The number of characters of text in the request |
+| `context_size` | `short` (under 4,000 characters), `medium` (4,000 to 23,999) or `long` (24,000 or more) |
+| `client_agent` | `claude_code`, `codex`, `cursor`, `cline`, `langchain`, `portkey_sdk`, `openai_sdk`, `anthropic_sdk` or `other` |
+
+`client_agent` is a best guess from the request's `User-Agent`. Check it against real traffic in your logs before you route on anything other than the coding agents.
+
+## Example: route on images
+
+A request fact isn't a signal until you wrap it in one. To route on whether a request has images, create a **Yes / No** rule signal named `has_images` with one rule:
+
+```json Rules (JSON)
+[
+  { "query": { "request.has_images": { "$eq": true } }, "then": "yes" }
+]
+```
+
+Requests without images get the default answer, `no`. Route on it with `"signals.has_images": "yes"`. See [Routing based on signals](/aigw/product/ai-gateway/conditional-routing#routing-based-on-signals).
+
+## Example: group by client
+
+A **Choices** rule signal named `agent` with one rule on the request fact `client_agent` and `then` set to `{{value}}` passes the detected client through as the answer. Group analytics by `agent` to see which clients send your traffic.
+
+```json Rules (JSON)
+[
+  { "query": { "request.client_agent": { "$ne": "other" } }, "then": "{{value}}" }
+]
+```
+
+With a default answer of `other`, every request gets a client name.
