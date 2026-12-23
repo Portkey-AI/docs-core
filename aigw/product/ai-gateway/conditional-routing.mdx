@@ -15,7 +15,7 @@ Using this strategy, you can set up sophisticated routing logic based on:
 1. **Metadata** - Custom key-value pairs you pass with your requests
 2. **Request Parameters** - Any parameter that you send in your original LLM request (like model, temperature, max_tokens)
 3. **Request URL Path** - Match against `url.pathname` (for example, route `/v1/embeddings` requests)
-4. **Signals** - Answers you define about each request, such as its topic or the client that sent it. See [Signals](/aigw/product/ai-gateway/signals)
+4. **Signals** - Answers you define about each request, such as its topic or the client that sent it. See [Signals](/aigw/product/policies/signals)
 
 All routing happens very fast on the _gateway_, on _edge_.
 
@@ -118,7 +118,7 @@ Here's how a sample `conditional` config looks (along with its simpler, tree vie
 - `metadata.<key>`: Looks up `context.metadata[<key>]`. Keys must be flat (no additional dots) and values should be primitive types.
 - `params.<key>`: Looks up `context.params[<key>]`. Only primitive values are supported for comparisons.
 - `url.pathname`: Matches against the full request path (for example, `/admin/users`).
-- `signals.<key>`: Reads the answer of a [signal](/aigw/product/ai-gateway/signals) that runs on the request. The signal must be a workspace default or listed in the config's `signals` array.
+- `signals.<key>`: Reads the answer of a [signal](/aigw/product/policies/signals) that runs on the request. The signal must be a workspace default or listed in the config's [`signals` array](/aigw/product/ai-gateway/configs#signals).
 
 Note: Only two-segment keys are supported (for example, `metadata.user_plan`, `params.model`). Nested paths like `metadata.features.new_model_enabled` are not supported.
 
@@ -408,26 +408,48 @@ Config example for combined conditions:
 
 ### Routing Based on Signals
 
-[Signals](/aigw/product/ai-gateway/signals) label each request with an answer you define, such as its support topic or whether it has images. Condition on `signals.<key>`:
+[Signals](/aigw/product/policies/signals) label each request with an answer you define, such as its support topic or whether it has images. Read an answer as `signals.<key>`. This config sends images to a vision model, billing questions to a cheap model, and everything else to a default:
 
 ```json
 {
-  "signals": ["support_topic"],
+  "signals": ["has_images", "support_topic"],
   "strategy": {
     "mode": "conditional",
     "conditions": [
-      { "query": { "signals.support_topic": "billing" }, "then": "cheap" }
+      { "query": { "signals.has_images": "yes" }, "then": "vision" },
+      { "query": { "signals.support_topic": { "$in": ["billing", "account"] } }, "then": "cheap" }
     ],
     "default": "standard"
   },
   "targets": [
+    { "name": "vision", "provider": "@openai-vk", "override_params": { "model": "gpt-4o" } },
     { "name": "cheap", "provider": "@openai-vk", "override_params": { "model": "gpt-4o-mini" } },
     { "name": "standard", "provider": "@openai-vk", "override_params": { "model": "gpt-4o" } }
   ]
 }
 ```
 
-Yes / no signals answer the strings `"yes"` and `"no"`, and score signals answer numbers. See [Route on signals](/aigw/product/ai-gateway/signals#route-on-signals) for answer types, failure answers, and `$ne` behavior.
+List the signals in the config's top-level `signals` array, or make them workspace defaults. See [Configs](/aigw/product/ai-gateway/configs#signals).
+
+Write the condition to match the answer type:
+
+| Answer type | Answer is | Condition |
+|---|---|---|
+| Choices | A string | `"signals.support_topic": "billing"` or `{ "$in": ["billing", "account"] }` |
+| Yes / No | The string `"yes"` or `"no"` | `"signals.has_images": "yes"`. A boolean `true` doesn't match. |
+| Score | A number | `{ "$gte": 4 }`, `{ "$lt": 2 }` or `{ "$eq": 3 }` |
+
+Combine signals with `$and` and `$or`. Conditions run top to bottom and the first match wins. Always set a `default` target.
+
+**Handle failure on purpose.**
+
+- A model signal that fails or times out answers `error`, and one that can't decide answers `unknown`. Route on them if they matter, or let them fall through to your default.
+- A signal that didn't run has no answer at all. This happens when it isn't attached to the request, can't be loaded, or the endpoint doesn't support signals.
+- `$ne` and `$nin` are also true when a signal has no answer. Pair them with a positive condition inside `$and`. For example, to match every answer except `billing` while excluding requests where the signal didn't run, combine `{ "signals.support_topic": { "$nin": ["billing"] } }` with `{ "signals.support_topic": { "$in": ["technical", "account", "other"] } }`.
+
+<Info>
+Routing between models changes which model sees the conversation, so a provider's prompt cache starts cold on each switch. If your traffic relies on prompt caching, route on stable signals such as the client, and avoid switching models mid-conversation.
+</Info>
 
 ## More Examples Using Conditional Routing
 
