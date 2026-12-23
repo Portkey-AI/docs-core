@@ -1,0 +1,425 @@
+---
+title: "Signals"
+description: "Label every request with an answer you define, such as its topic, its client, or whether it has images. Use the answer to route requests and to filter your logs and analytics."
+---
+
+A signal is a fact about a request, worked out **before** the request is routed. Define a signal once, then use its answer in three places:
+
+- **Routing.** Send each request to the model that fits it. Billing questions go to a cheap model, requests with images go to a vision model, Claude Code traffic goes to Sonnet.
+- **Logs.** Every request is stored with its signals. Filter and list requests by them.
+- **Analytics.** Group your traffic by a signal to see how it splits across its answers.
+
+A signal is decided one of two ways:
+
+| | Rule | Model |
+|---|---|---|
+| **How it decides** | Matches a header, a request field or text against values you set | A model reads the request and answers your question |
+| **Cost** | None | One model call per request, billed by your provider |
+| **Added latency** | Negligible | The model call, up to the signal's timeout |
+| **Use for** | Facts the request already states: client, header, metadata, size, content type | Meaning the request doesn't state: topic, intent, sentiment, difficulty |
+
+<Note>
+Signals appears under **Policies & Profiles** when it's enabled for your tenant. If you don't see the tab, ask your administrator. Workspace admins and managers can create, edit and delete signals. Workspace members can view them.
+</Note>
+
+## How signals work
+
+```mermaid
+flowchart LR
+    Client[Your application] --> Signals[Signals are decided]
+    Signals --> Routing[Conditional routing]
+    Routing --> Input[Input guardrails]
+    Input --> Model[Provider]
+    Model --> Output[Output guardrails]
+    Output --> Response[Response]
+    Signals -. stored with the request .-> Logs[(Logs and analytics)]
+```
+
+1. A request arrives. The gateway works out which signals apply to it: the workspace defaults plus any listed in the request's config.
+2. Each signal is decided. Rule signals are answered immediately. Model signals call the signal's model.
+3. [Conditional routing](/aigw/product/ai-gateway/conditional-routing) runs and can read every answer.
+4. The answers are stored with the request in your logs.
+
+Signals run on **chat completions**, **messages** and **responses** requests with a JSON body. Other endpoints, such as embeddings, audio and files, skip them.
+
+<Warning>
+A signal reflects what the request says about itself: its headers, metadata and text. A client can influence all of them, and a model can be steered by the text it reads. Use signals to route and to observe. Don't use them to enforce security or access control.
+</Warning>
+
+## Quickstart
+
+This sets up a signal that labels each request by support topic, then routes billing questions to a cheaper model.
+
+<Steps>
+  <Step title="Choose a default model">
+    Model signals need a model to ask. Go to **AI Security → AI Gateway → Policies & Profiles → Signals** and select **Default model**. Pick a model from your [LLM Catalog](/aigw/product/catalogs/llms). Skip this step if you only use rule signals, or if every model signal pins its own model.
+  </Step>
+  <Step title="Create the signal">
+    Select **Create Signal**, choose the **Support topic** template, and finish the three steps. See [Create a signal](#create-a-signal).
+  </Step>
+  <Step title="Run it on requests">
+    Switch on **Workspace Default** for the signal to run it on every request in the workspace. Or add its key to a config. See [Run signals on requests](#run-signals-on-requests).
+  </Step>
+  <Step title="Route on it">
+    Add a condition on `signals.support_topic` to a conditional config. See [Route on signals](#route-on-signals).
+  </Step>
+  <Step title="Check it">
+    Send a request and open it in **Logs**. The **Signals** section shows `support_topic` and its answer. See [See signals in logs and analytics](#see-signals-in-logs-and-analytics).
+  </Step>
+</Steps>
+
+## The Signals page
+
+Go to **AI Security → AI Gateway → Policies & Profiles → Signals**.
+
+<Frame caption="The Signals tab. Numbers match the list below.">
+  <img src="/images/product/ai-gateway/signals/signals-list.svg" alt="Wireframe of the Signals tab listing four signals with their key, answer type, decision method, usage, and a Workspace Default switch" />
+</Frame>
+
+1. **Signals tab** in Policies & Profiles.
+2. **Default model.** The model that model-based signals use unless they pin their own. See [Default model](#default-model).
+3. **Create Signal.**
+4. **Workspace Default.** Switch it on to run the signal on every request in the workspace.
+
+| Column | Shows |
+|---|---|
+| **Signal** | The name. |
+| **Key** | The identifier that routing rules and logs use. Select it to copy. |
+| **Answer** | The answer type: Choices, Yes / No or Score. |
+| **Decided By** | **Rule**, or **Model** with the model it uses. A signal on the default model shows **Default model**. |
+| **Used In** | **Workspace** if it's a workspace default, plus the number of configs that list it. |
+| **Workspace Default** | A switch. Needs permission to update the workspace. |
+
+Search by name and filter by **Decided by** and **Answer type** to narrow the list.
+
+## Create a signal
+
+Select **Create Signal**. A signal takes three steps. Choose a template in step 1 to prefill the rest.
+
+### Step 1. Decision method
+
+<Frame caption="Step 1 of Create a Signal.">
+  <img src="/images/product/ai-gateway/signals/signals-create-decision.svg" alt="Wireframe of step 1: a template picker, a Signal Name field, and two cards to choose A Model or A Rule" />
+</Frame>
+
+1. **Signal Type (optional).** Pick a template to fill in the question, answers and rules. Everything stays editable, and the signal is your own once created. See [Templates](#templates).
+2. **Signal Name.** The name can be up to 50 characters and can contain spaces. The **key** is made from the name as you type, for example `Support Topic` becomes `support_topic`. Routing rules and logs use the key.
+3. **How is it decided?** Choose **A Model** or **A Rule**.
+4. **Continue.**
+
+<Warning>
+The key and the decision method can't be changed after the signal is created. The name can.
+</Warning>
+
+A key starts with a lowercase letter and uses lowercase letters, digits and underscores, up to 50 characters. `latest` and `default` are reserved. A key must be unique within the workspace.
+
+### Step 2. Answer setup
+
+What this step asks for depends on the decision method.
+
+<Tabs>
+  <Tab title="Model">
+    <Frame caption="Step 2 for a model signal.">
+      <img src="/images/product/ai-gateway/signals/signals-create-model.svg" alt="Wireframe of step 2 for a model signal: a Question field, an Answer type selector, and a table of answers with meanings" />
+    </Frame>
+
+    1. **Question.** One question about the request, up to 2,000 characters. It's sent to the model as written. Ask a question, don't give an instruction, and don't list the answers here.
+    2. **Answer type.** See [Answer types](#answer-types).
+    3. **Answers.** Each answer has a short value and a **Meaning**. The model chooses using the meanings, so keep them distinct. Overlapping meanings give mixed answers. Portkey adds [automatic answers](#automatic-answers) for you.
+
+    Write a question and meanings that a person who hasn't seen your system could answer from the request alone.
+
+    | Weak | Strong |
+    |---|---|
+    | Question: `Classify this request.` | Question: `Which support topic is the customer asking about?` |
+    | Meaning: `billing stuff` | Meaning: `invoices, charges, plan changes` |
+  </Tab>
+  <Tab title="Rule">
+    <Frame caption="Step 2 for a rule signal.">
+      <img src="/images/product/ai-gateway/signals/signals-create-rule.svg" alt="Wireframe of step 2 for a rule signal: a Form and JSON switch, two rules each with a field, condition, value and answer, and a default answer" />
+    </Frame>
+
+    1. **Write rules with.** **Form** adds rules one field at a time. **JSON** takes all rules as one array, in the same query language that [conditional routing](/aigw/product/ai-gateway/conditional-routing) uses. Use JSON for conditions the form can't express. A rule saved as JSON that the form can't show reopens in JSON.
+    2. **Field.** What the rule reads. See [Rule fields](#rule-fields).
+    3. **Then answer.** The answer the signal gives when the rule matches.
+    4. **Default answer.** Used when no rule matches.
+
+    Rules run top to bottom, and **the first rule that matches gives the answer**. A signal can have up to 50 rules.
+  </Tab>
+</Tabs>
+
+### Step 3. Advanced options
+
+Optional, and only for model signals. The defaults work for most signals.
+
+<Frame caption="Step 3 for a model signal.">
+  <img src="/images/product/ai-gateway/signals/signals-create-advanced.svg" alt="Wireframe of step 3: a model picker, a classification method selector, four Looks at options, and a timeout field" />
+</Frame>
+
+1. **Model.** Leave it on the workspace default, or pin a model for this signal. Enter `@provider/model`, or search your catalog.
+2. **Classification method.** How the model is called: **Chat Completions** or **Decisions**. Some models support both. See the [Decisions API](/aigw/product/ai-gateway/decisions-api).
+3. **Looks at.** What the model reads. It reads up to 15,000 characters of your choice.
+
+   | Option | The model reads |
+   |---|---|
+   | **The current ask** (default) | The last user message and the end of the last assistant reply |
+   | **The whole task** | Every message in the conversation so far |
+   | **Session setup** | The system prompt and instructions only |
+   | **Model input** | Every user message |
+
+4. **Timeout.** How long to wait for the model. Default 1,500 ms, maximum 2,800 ms. If the model doesn't answer in time, the signal's answer is [`error`](#automatic-answers).
+
+Select **Create Signal**.
+
+<Info>
+Each model signal adds one model call before routing, and your provider bills its tokens. The request text that **Looks at** selects is sent to the model's provider.
+</Info>
+
+### Answer types
+
+| Type | Answers | Model signal | Rule signal |
+|---|---|---|---|
+| **Choices** | A value from your list, such as `billing` | The model picks one answer from your list. | Each rule gives its own answer. |
+| **Yes / No** | `yes` or `no` | The model answers yes or no. Add a meaning for each to sharpen it. | Yes when a rule matches, otherwise no. Each rule's answer must be `yes` or `no`. |
+| **Score** | A whole number | The model rates the request on a scale of 2 to 10 levels. Levels count up from 0, with no gaps. Describe what each level means. | Not available. |
+
+Answer values use lowercase letters, digits and underscores, and can contain one colon. Each is up to 128 characters. A signal can have up to 200 answers.
+
+### Automatic answers
+
+Portkey adds answers to a model signal so a failure never looks like a decision. They're shown as **(Auto)** and can't be edited or removed.
+
+| Answer | Meaning | On |
+|---|---|---|
+| `other` | Clear what the user wants, but not listed | Choices signals only |
+| `unknown` | The model can't tell what the answer is | All model signals |
+| `error` | The model was unavailable or timed out | All model signals |
+
+A rule signal always decides. When no rule matches, it answers with its **Default answer**: `other` for choices and `no` for yes / no, unless you set one.
+
+### Rule fields
+
+A rule reads one field of the request.
+
+| Field | Reads | In JSON |
+|---|---|---|
+| **Header** | A request header, by name | `headers.user-agent` |
+| **Metadata** | A key you pass in the request's [metadata](/aigw/product/observability/metadata) | `metadata.plan` |
+| **Request parameter** | A top-level field of the request body | `params.temperature` |
+| **Request fact** | A fact the gateway works out from the request. See [Request facts](#request-facts). | `request.has_images` |
+| **URL path** | The request path | `url.pathname` |
+| **Last user message** | The text of the last user message | `text.last_user_message` |
+| **System prompt** | The text of the system prompt | `text.system_prompt` |
+
+The form offers four conditions: **equals**, **does not equal**, **is one of** and **matches regex**. In JSON, use `$eq`, `$ne`, `$in`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte` and `$regex`, and combine conditions with `$and` and `$or`.
+
+```json Rules (JSON)
+[
+  {
+    "query": { "headers.user-agent": { "$regex": "^claude-cli" } },
+    "then": "claude_code"
+  },
+  {
+    "query": { "headers.user-agent": { "$regex": "cursor" } },
+    "then": "cursor"
+  }
+]
+```
+
+- Regular expressions are **case-sensitive**, and inline flags such as `(?i)` don't work. Write `[Rr]efund` instead.
+- A pattern can be up to 500 characters. Patterns that risk catastrophic backtracking are rejected when you save.
+- Conditions can nest up to 5 levels.
+- To pass the matched value through as the answer, set `then` to `{{value}}`. This works only in choices signals, with a query on a single field.
+
+### Request facts
+
+Request facts need no model and no setup. Read them with the **Request fact** field in a rule.
+
+| Fact | Value |
+|---|---|
+| `request_type` | `chat_completions`, `messages`, `responses` or `other` |
+| `has_images`, `has_files`, `has_audio` | `true` or `false` |
+| `has_tools` | `true` if the request defines any tools |
+| `tool_count` | A number |
+| `wants_json` | `true` if the request asks for JSON output |
+| `is_stream` | `true` for streaming requests |
+| `reasoning_requested` | `true` if the request asks for reasoning |
+| `turn_count` | The number of user turns |
+| `input_chars` | The number of characters of text in the request |
+| `context_size` | `short` (under 4,000 characters), `medium` (4,000 to 23,999) or `long` (24,000 or more) |
+| `client_agent` | `claude_code`, `codex`, `cursor`, `cline`, `langchain`, `portkey_sdk`, `openai_sdk`, `anthropic_sdk` or `other` |
+
+`client_agent` is a best guess from the request's `User-Agent`. Check it against real traffic in your logs before you route on anything other than the coding agents.
+
+A request fact isn't a signal until you wrap it in one. To route on whether a request has images, create a yes / no rule signal named `has_images` with one rule:
+
+```json Rules (JSON)
+[
+  { "query": { "request.has_images": { "$eq": true } }, "then": "yes" }
+]
+```
+
+Requests without images get the default answer, `no`.
+
+### Templates
+
+Templates prefill the form. A signal created from one is an ordinary signal with no link back to the template.
+
+| Template | Decided by | Answers |
+|---|---|---|
+| **Support topic** | Model | `billing`, `technical`, `account` |
+| **User sentiment** | Model | `positive`, `neutral`, `negative` |
+| **Request urgency** | Model | A score from 1 to 5 |
+| **Is a code request** | Model | `yes`, `no` |
+| **Claude Code traffic** | Rule | `claude_code`, otherwise `other` |
+
+## Default model
+
+Model signals that don't pin a model use the workspace's default model. Set it from the **Default model** button on the Signals page.
+
+- The list shows a banner until a default is chosen, or if your LLM Catalog has no models. Add one in the [LLM Catalog](/aigw/product/catalogs/llms).
+- You can't clear the default while model signals depend on it. The dialog shows how many do.
+- A signal that pins its own model, and its own classification method, ignores the default.
+
+## Run signals on requests
+
+Creating a signal doesn't run it. Choose where it runs.
+
+**For every request in a workspace**, switch on **Workspace Default** in the list. The signal's details show **Workspace requests: All**.
+
+**For requests that use a config**, add the signal's key to the config's top-level `signals` array:
+
+```json Config
+{
+  "signals": ["support_topic", "has_images"],
+  "strategy": { ... },
+  "targets": [ ... ]
+}
+```
+
+- Only the top level of a config can list signals. Signals run once, before routing, so a `signals` field inside a target is rejected.
+- Every key must be a signal in the config's workspace, or the config doesn't save.
+- A request runs the union of the workspace defaults and its config's signals, up to **10 signals per request**. Signals past the tenth are skipped.
+
+## Route on signals
+
+Read an answer in a [conditional routing](/aigw/product/ai-gateway/conditional-routing) condition as `signals.<key>`. This config sends images to a vision model, billing questions to a cheap model, and everything else to a default:
+
+```json Config
+{
+  "signals": ["has_images", "support_topic"],
+  "strategy": {
+    "mode": "conditional",
+    "conditions": [
+      { "query": { "signals.has_images": "yes" }, "then": "vision" },
+      { "query": { "signals.support_topic": { "$in": ["billing", "account"] } }, "then": "cheap" }
+    ],
+    "default": "standard"
+  },
+  "targets": [
+    { "name": "vision", "provider": "@openai-prod", "override_params": { "model": "gpt-4o" } },
+    { "name": "cheap", "provider": "@openai-prod", "override_params": { "model": "gpt-4o-mini" } },
+    { "name": "standard", "provider": "@openai-prod", "override_params": { "model": "gpt-4o" } }
+  ]
+}
+```
+
+Write the condition to match the answer type:
+
+| Answer type | Answer is | Condition |
+|---|---|---|
+| Choices | A string | `"signals.support_topic": "billing"` or `{ "$in": ["billing", "account"] }` |
+| Yes / No | The string `"yes"` or `"no"` | `"signals.has_images": "yes"`. A boolean `true` doesn't match. |
+| Score | A number | `{ "$gte": 4 }`, `{ "$lt": 2 }` or `{ "$eq": 3 }` |
+
+Combine signals with `$and` and `$or`. Conditions run top to bottom and the first match wins. Always set a `default` target.
+
+**Handle failure on purpose.**
+
+- A model signal that fails or times out answers `error`, and one that can't decide answers `unknown`. Route on them if they matter, or let them fall through to your default.
+- A signal that didn't run has no answer at all. This happens when it isn't attached to the request, can't be loaded, or the endpoint doesn't support signals.
+- `$ne` and `$nin` are also true when a signal has no answer. Pair them with a positive condition inside `$and`. For example, to match every answer except `billing` while excluding requests where the signal didn't run, combine `{ "signals.support_topic": { "$nin": ["billing"] } }` with `{ "signals.support_topic": { "$in": ["technical", "account", "other"] } }`.
+
+<Info>
+Routing between models changes which model sees the conversation, so a provider's prompt cache starts cold on each switch. If your traffic relies on prompt caching, route on stable signals such as the client, and avoid switching models mid-conversation.
+</Info>
+
+## See signals in logs and analytics
+
+<Frame caption="A request's signals in Logs, and a signal in Analytics.">
+  <img src="/images/product/ai-gateway/signals/signals-observability.svg" alt="Wireframe of a log entry with a Signals section and a filter pill, next to an analytics summary grouped by the support_topic signal" />
+</Frame>
+
+1. **Filter logs by a signal.** Add a **Signals** filter, choose a signal and one or more answers. The filter appears as a pill, for example `Signals: support_topic = billing`.
+2. **Signals in a log entry.** Open a request to see every signal it carried and its answer. The same table can filter the list by an answer.
+3. **Signals as columns.** Add a column for any signal to the log list.
+4. **Group analytics by a signal.** In **Analytics → Summary**, group by a signal (marked with ⚡) to see how requests split across its answers.
+
+Every model signal's call is also logged as its own request, so you can see what it cost and which model answered. Signal names appear in the filters after the first request carries them.
+
+See [Logs](/aigw/product/observability/logs) and [Analytics](/aigw/product/observability/analytics).
+
+## Manage signals
+
+Select a signal in the list to open it.
+
+<Frame caption="A signal's details.">
+  <img src="/images/product/ai-gateway/signals/signals-details.svg" alt="Wireframe of a signal's details page with Edit, Duplicate and Delete actions, and tabs for Overview, Where it's used and Versions" />
+</Frame>
+
+1. **Actions.** **Copy link**, **Duplicate** (opens Create with this signal prefilled), **Edit Signal** and **Delete**.
+2. **Where it's used.** The configs that list the signal, and whether it's a workspace default.
+3. **Versions.** Every saved version of the signal.
+
+The header also shows who decides the signal, where it's used, its current version and whether it runs on all workspace requests.
+
+**Edit.** Changes save as a new version. The name can change. The key and decision method can't. Requests use the latest version.
+
+**Delete.** A signal that's a workspace default, or that a config lists, can't be deleted. The error names where it's used. Remove it from those first.
+
+## Limits
+
+| | Limit |
+|---|---|
+| Signal name | 50 characters |
+| Key | 50 characters, lowercase letters, digits and underscores |
+| Question | 2,000 characters |
+| Answers | 200, each up to 128 characters |
+| Score levels | 2 to 10, counting up from 0 |
+| Rules | 50 per signal, nested up to 5 levels |
+| Regex pattern | 500 characters |
+| Text a model reads | 15,000 characters |
+| Model timeout | Default 1,500 ms, maximum 2,800 ms |
+| Signals per request | 10 |
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+|---|---|
+| No **Signals** tab | Signals isn't enabled for your tenant, or your role can't list signals. Ask your administrator. |
+| A model signal never runs | It has no model. Choose a default model, or pin a model on the signal. Add a model to your [LLM Catalog](/aigw/product/catalogs/llms) first if it's empty. |
+| A signal is missing from a request's logs | It isn't a workspace default and isn't in the config's `signals` array. Or the request's endpoint doesn't support signals, the body isn't JSON, or the request already ran 10 signals. |
+| A config won't save | A key in `signals` doesn't exist in the config's workspace, or `signals` is inside a target instead of at the top level. |
+| A model signal always answers `error` | The model is unavailable, the integration is misconfigured, or the model takes longer than the timeout. Open the signal's own log row to see the call. Raise the timeout (up to 2,800 ms) or pin a faster model. |
+| A model signal often answers `unknown` | The question is unclear, or the meanings overlap. Rewrite them so each answer is distinct. |
+| A choices signal often answers `other` | The request fits none of your answers. Add an answer for it, or sharpen the meanings. |
+| A rule signal always gives its default | No rule matches. Check the field name, and remember that regular expressions are case-sensitive. |
+| A routing condition on a yes / no signal never matches | Compare to the string `"yes"` or `"no"`, not a boolean. |
+| A signal can't be deleted | It's in use. See **Where it's used** on its details page. |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Conditional routing" icon="route" href="/aigw/product/ai-gateway/conditional-routing">
+    Write routing conditions on signals, metadata and request parameters.
+  </Card>
+  <Card title="Configs" icon="gear" href="/aigw/product/ai-gateway/configs">
+    Add signals and a routing strategy to a config.
+  </Card>
+  <Card title="Logs" icon="list" href="/aigw/product/observability/logs">
+    Filter requests by signal.
+  </Card>
+  <Card title="Analytics" icon="chart-line" href="/aigw/product/observability/analytics">
+    Group traffic by signal.
+  </Card>
+</CardGroup>

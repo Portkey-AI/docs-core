@@ -15,6 +15,7 @@ Using this strategy, you can set up sophisticated routing logic based on:
 1. **Metadata** - Custom key-value pairs you pass with your requests
 2. **Request Parameters** - Any parameter that you send in your original LLM request (like model, temperature, max_tokens)
 3. **Request URL Path** - Match against `url.pathname` (for example, route `/v1/embeddings` requests)
+4. **Signals** - Answers you define about each request, such as its topic or the client that sent it. See [Signals](/aigw/product/ai-gateway/signals)
 
 All routing happens very fast on the _gateway_, on _edge_.
 
@@ -117,6 +118,7 @@ Here's how a sample `conditional` config looks (along with its simpler, tree vie
 - `metadata.<key>`: Looks up `context.metadata[<key>]`. Keys must be flat (no additional dots) and values should be primitive types.
 - `params.<key>`: Looks up `context.params[<key>]`. Only primitive values are supported for comparisons.
 - `url.pathname`: Matches against the full request path (for example, `/admin/users`).
+- `signals.<key>`: Reads the answer of a [signal](/aigw/product/ai-gateway/signals) that runs on the request. The signal must be a workspace default or listed in the config's `signals` array.
 
 Note: Only two-segment keys are supported (for example, `metadata.user_plan`, `params.model`). Nested paths like `metadata.features.new_model_enabled` are not supported.
 
@@ -403,6 +405,29 @@ Config example for combined conditions:
   ]
 }
 ```
+
+### Routing Based on Signals
+
+[Signals](/aigw/product/ai-gateway/signals) label each request with an answer you define, such as its support topic or whether it has images. Condition on `signals.<key>`:
+
+```json
+{
+  "signals": ["support_topic"],
+  "strategy": {
+    "mode": "conditional",
+    "conditions": [
+      { "query": { "signals.support_topic": "billing" }, "then": "cheap" }
+    ],
+    "default": "standard"
+  },
+  "targets": [
+    { "name": "cheap", "provider": "@openai-vk", "override_params": { "model": "gpt-4o-mini" } },
+    { "name": "standard", "provider": "@openai-vk", "override_params": { "model": "gpt-4o" } }
+  ]
+}
+```
+
+Yes / no signals answer the strings `"yes"` and `"no"`, and score signals answer numbers. See [Route on signals](/aigw/product/ai-gateway/signals#route-on-signals) for answer types, failure answers, and `$ne` behavior.
 
 ## More Examples Using Conditional Routing
 
