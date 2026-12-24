@@ -33,29 +33,7 @@ REPO = ROOT.parent
 # decision, not a correction -- the section it wanted is gone rather than renamed. A
 # shrinking baseline: an entry that stops matching anything fails the check, same as the
 # endpoint check, so these cannot quietly rot once someone resolves them.
-KNOWN = {
-    # Not broken in the rendered page. "# 3. Set Up Governance" is the first heading of
-    # snippets/aigw/portkey-advanced-features.mdx, which every linking page imports, and
-    # this check reads only the page's own headings, not imported snippets. 23 links, 14 pages.
-    "3-set-up-governance": "heading comes from an imported snippet this check does not read",
-    # Sections removed by our own phases, with the links into them left behind.
-    "auto-instrumentation": "SDK feature removed in Phase 3",
-    "access-control-management": "section gone from list-of-guardrail-checks",
-    "supported-integrations": "section gone from opentelemetry",
-    "integration-approaches": "section gone from openai-agents-ts",
-    "processing-pdfs-with-claude": "section gone from anthropic",
-    "batches": "changelog links at a #batches heading the page never had",
-    # Ambiguous: more than one heading could be meant, so guessing would be inventing.
-    "portkey-batch-api-mode": "three links; 'AI Gateway Custom Batching' vs 'Provider Batch "
-                              "API Mode' -- the text says provider-agnostic and immediate, "
-                              "which points at Custom, but confirm before repointing",
-    "legacy-single-provider-with-api-key": "'Single Provider with Provider API Key' or "
-                                           "'Legacy: Single Provider with Virtual Key'",
-    "how-to-enable-request-tracing": "traces.mdx has 'Enabling Tracing' and 'Why Use Tracing'",
-    "using-reasoning_effort-parameter": "gemini.mdx does not mention reasoning_effort at all, "
-                                        "so 'Extended Thinking' is the nearest heading but "
-                                        "not the promised content -- ask product",
-}
+KNOWN = {}
 
 
 def key(s):
@@ -70,17 +48,36 @@ def slug(heading):
     return re.sub(r"-+", "-", h.replace(" ", "-"))
 
 
-def headings(path):
-    out, fence = set(), False
+SNIPPET_IMPORT = re.compile(
+    r"""^import\s+(\w+)\s+from\s+["'](/snippets/[^"']+)["']"""
+)
+
+
+def headings(path, seen=None):
+    if seen is None:
+        seen = set()
+    if path in seen or not path.exists():
+        return set()
+    seen.add(path)
+    out, fence, imports, rendered_lines = set(), False, {}, []
     for line in path.read_text().splitlines():
         if line.strip().startswith(("```", "~~~")):
             fence = not fence
             continue
         if fence:
             continue
+        im = SNIPPET_IMPORT.match(line.strip())
+        if im:
+            imports[im.group(1)] = REPO / im.group(2).lstrip("/")
+            continue
+        rendered_lines.append(line)
         m = re.match(r"^(#{1,6})\s+(.*)", line)
         if m:
             out.add(slug(m.group(2)))
+    rendered = "\n".join(rendered_lines)
+    for comp, snippet_path in imports.items():
+        if re.search(rf"<{comp}\b", rendered):
+            out |= headings(snippet_path, seen)
     return out
 
 
