@@ -1,0 +1,1365 @@
+---
+title: "Codex: Idira, Microsoft Entra ID, Okta or PingOne sign-in with Prisma AIRS AI Gateway"
+description: "Let developers sign in to Codex through Prisma AIRS AI Gateway with Idira, Microsoft Entra ID, Okta or PingOne."
+---
+
+*Last updated: 18 December 2026. Author: Bart Mika. Contributors: Eric Partington, Matt Harms, Deshawn Johnston.*
+
+<Note>
+**Reference documentation:** [JWT Authentication (Prisma AIRS AI Gateway documentation)](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt), [Connect Codex to a gateway (OpenAI documentation)](https://developers.openai.com/codex/enterprise/connect-to-a-gateway)
+</Note>
+
+## Objective
+
+Configure your identity provider (Idira, Microsoft Entra ID, Okta or PingOne) and Codex so that each Codex user signs in to the AIRS AI Gateway with their own account, through Codex's built-in gateway sign-in (Codex CLI 0.166.0 or later).
+
+## How users sign in
+
+Codex signs users in to an LLM gateway with their company account by itself ([native gateway OAuth](https://developers.openai.com/codex/enterprise/connect-to-a-gateway#use-native-gateway-oauth)). Codex opens your identity provider's sign-in, keeps the user's token encrypted, renews it silently with a refresh token (a longer-lived credential that gets new tokens without asking the user again) and sends it to the AIRS AI Gateway with every request. You turn it on with a few lines in Codex's configuration file, `config.toml`, either per user or machine-wide.
+
+Codex offers two ways to sign in. Open the one your users need; you can offer both.
+
+<div style={{borderLeft: "4px solid rgb(34,150,70)", background: "rgba(34,150,70,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="🟩 Browser sign-in: Codex on the user's own computer">
+
+- When Codex starts, it opens your identity provider's sign-in page in the browser.
+- The user signs in, with MFA if your policies require it.
+- The browser hands the result back to Codex on the same computer, through a local address such as `http://127.0.0.1:43127/callback`. This is the redirect URI you register in step [2](#2-configure-your-identity-provider).
+
+Use it on laptops and desktops. The sign-in has to finish on the computer that runs Codex; over SSH, forward the port (step [5b](#5b-sign-in-from-codex)).
+
+```mermaid
+sequenceDiagram
+  participant CX as Codex
+  participant B as Browser
+  participant IdP as Identity provider
+  participant GW as AIRS AI Gateway
+  CX->>B: 1. Open the sign-in page (at startup, first time)
+  B->>IdP: 2. User signs in
+  IdP-->>B: 3. Send the browser to 127.0.0.1 with a one-time code
+  B-->>CX: 4. One-time code
+  CX->>IdP: 5. One-time code + PKCE secret
+  IdP-->>CX: 6. Access token + refresh token
+  CX->>GW: 7. Request + access token
+  GW->>IdP: 8. Get signing keys (JWKS), cached
+  IdP-->>GW: 9. Signing keys
+  GW->>GW: 10. Check the access token
+  GW-->>CX: 11. Model answer
+  loop When the access token expires
+    CX->>IdP: Refresh token, no browser
+    IdP-->>CX: New access token
+    Note over CX,GW: Then 7 to 11 again
+  end
+```
+
+</Accordion>
+
+</div>
+
+<div style={{borderLeft: "4px solid rgb(20,110,230)", background: "rgba(20,110,230,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="🟦 Device sign-in: Codex over SSH, in a container or on a remote machine">
+
+This works like signing in a TV to a streaming service: the TV shows a short code, and you enter it on your phone.
+
+- When Codex starts, it asks your identity provider for a short code.
+- Codex shows a sign-in address and the code.
+- The user opens the address in any browser, on any device, signs in, and enters the code.
+- Codex keeps asking the identity provider until the code is approved, then receives the token.
+
+Use it where the machine that runs Codex has no browser. No redirect URI and no port forwarding are involved.
+
+<Note>
+Enter only a code that your own Codex showed you a moment ago. Attackers send people device codes and ask them to enter them; doing so gives the attacker a token for your account. For this reason some organisations block device sign-in, for example with a Microsoft Entra Conditional Access policy.
+</Note>
+
+```mermaid
+sequenceDiagram
+  participant CX as Codex
+  participant IdP as Identity provider
+  participant B as Browser on any device
+  participant GW as AIRS AI Gateway
+  CX->>IdP: 1. Ask for a sign-in code (at startup, first time)
+  IdP-->>CX: 2. Code and sign-in address
+  Note over CX: 3. Show the address and the code
+  B->>IdP: 4. User opens the address, signs in, enters the code
+  CX->>IdP: 5. Ask until the code is approved
+  IdP-->>CX: 6. Access token + refresh token
+  CX->>GW: 7. Request + access token
+  GW-->>CX: 8. Model answer, after the same token check as browser sign-in
+```
+
+</Accordion>
+
+</div>
+
+## What this article does not cover
+
+- **Linux machines without a desktop keyring.** Codex keeps the user's sign-in encrypted and stores the key in the operating system's credential store: the macOS keychain, the Windows Credential Manager, or on Linux the desktop keyring, such as GNOME Keyring or KWallet. Servers and containers usually run none, and there the sign-in fails with **Gateway sign-in failed; check the gateway configuration and credential store**. Setting `cli_auth_credentials_store` to `file` or `ephemeral` in `requirements.toml` does not change that (tested with Codex 0.177.4). Start a keyring in the user's session, for example `gnome-keyring-daemon`, or use a custom credential helper.
+
+<Accordion title="If you need to support this case, use a custom credential helper">
+
+A credential helper is a program that Codex runs to get the user's token. Example helpers in Python and Go, with setup steps for Linux machines without a desktop keyring, are in the [prisma-airs-ai-gateway-credential-helper-examples](https://github.com/PaloAltoNetworks/prisma-airs-ai-gateway-credential-helper-examples) repository on GitHub (community supported). Codex runs the helper through `[model_providers.<id>.auth]`, in place of `gateway_oauth`: Codex runs the `command` and sends the token it prints in `Authorization` ([Custom model providers](https://developers.openai.com/codex/config-file/config-advanced#custom-model-providers)).
+
+<Note>
+Make the helper self-contained, for example a compiled executable. On Linux servers, keep its token in the kernel keyring or another protected store rather than a plain file. It signs users in through the same identity provider app you create in step [2](#2-configure-your-identity-provider); if it signs users in through the browser, it uses a redirect URI too. The example helpers take it as a setting, `AIGW_REDIRECT_URI`: set it to the redirect URI from step 2b, and the app needs no change.
+</Note>
+
+</Accordion>
+
+## ChatGPT sign-in through the AIRS AI Gateway
+
+Users can keep signing in to Codex with their ChatGPT workspace, so requests bill to their ChatGPT plan, while the AIRS AI Gateway logs, attributes and checks every request. Codex sends the ChatGPT login in `Authorization` and the gateway token in its own header. The gateway forwards each request to `https://chatgpt.com/backend-api/codex` with the ChatGPT login unchanged.
+
+Set up the gateway side with the Prisma AIRS AI Gateway guide [ChatGPT Desktop App (Codex)](https://docs.gw.prismaairs.com/docs/aigw/integrations/libraries/chatgpt-desktop): `chatgpt.com` on the egress allowlist, a config that sends requests to the ChatGPT backend, and **Block Inline Configs** turned off. Then, in the `config.toml` from step [4](#4-write-codexs-sign-in-settings), change `requires_openai_auth` and add these lines to the provider:
+
+```toml
+[model_providers.airs-ai-gateway]
+requires_openai_auth = true
+http_headers = { "x-portkey-provider" = "openai", "x-portkey-config" = "pc-example-123abc" }
+
+[model_providers.airs-ai-gateway.gateway_oauth]
+delivery = { kind = "header", name = "x-portkey-api-key" }
+```
+
+- `requires_openai_auth = true`: Codex asks users to sign in with ChatGPT and sends that login in `Authorization`.
+- `delivery`: Codex sends the identity provider token in `x-portkey-api-key`, the header the gateway reads first, and leaves `Authorization` to ChatGPT.
+- `x-portkey-provider` and `x-portkey-config`: the provider and the config ID from the guide. Instead of the config header, you can select that config as the workspace's **User API Key Configuration** (step [1a](#1a-workspace)).
+
+<Note>
+**Note:** the guide turns **Block Inline Configs** off, the opposite of step [3b](#3b-block-inline-configurations). The setting applies to the whole organisation: get your security team's approval first.
+</Note>
+
+## Environment
+
+- Prisma AIRS AI Gateway in Strata Cloud Manager, with providers and a workspace already configured
+- One of these identity providers:
+
+  - Idira (Identity Administration portal)
+  - Microsoft Entra ID, with an administrator who can register apps and grant admin consent (Cloud Application Administrator or higher). Assigning groups to the app requires Entra ID P1 or P2.
+  - Okta with API Access Management (custom authorization servers)
+  - PingOne, with an environment that includes PingOne SSO, and an administrator who can manage applications, resources and groups
+
+- Codex CLI 0.166.0 or later
+
+## Choose a mode
+
+The AIRS AI Gateway can read the user's workspace from the token or from its own settings. That gives two ways to set this up, Mode A and Mode B: see [Integration modes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#integration-modes).
+
+|   | Mode B: standard identity provider token (most common) | Mode A: token with gateway claims |
+|---|---|---|
+| Biggest advantage | Reuse an identity provider app you already have, with minimal changes: add the coding agent's redirect URI, and device sign-in if you use it | Works with the SaaS gateway and with hybrid gateways |
+| Gateways | Hybrid gateways only | SaaS and hybrid |
+| Identity provider app | Existing or new app, no extra claims | A dedicated app: the identity provider team adds the claims the gateway reads, such as the workspace |
+| Workspace | Set on each hybrid gateway (step  [3c](#3c-hybrid-gateway-settings-mode-b) ); one per gateway | Set in the token; can differ by user group |
+
+The steps below are written for Mode B and apply to both modes. Mode A's additional steps are in teal folds marked Mode A only. Mode B's gateway settings are in step [3c](#3c-hybrid-gateway-settings-mode-b).
+
+## Procedure
+
+Steps [1](#1-choose-the-workspace), [3](#3-point-the-airs-ai-gateway-at-your-identity-provider) and [5](#5-deploy-and-sign-in) are the same for every identity provider. In steps [2](#2-configure-your-identity-provider) and [4](#4-write-codexs-sign-in-settings), open only the section for yours.
+
+Colours in the steps and screenshots:
+
+- 🟨 **Yellow**: a value you collect. You need it in a later step, so keep a note of each one.
+- 🟥 **Red**: a setting you change or check.
+- 🟩 **Green**: only for browser sign-in. Skip it if you use only device sign-in.
+- 🟦 **Blue**: only for device sign-in. Skip it if you use only browser sign-in.
+
+### 1. Choose the workspace
+
+#### 1a. Workspace
+
+**Strata Cloud Manager → AI Security → AI Gateway → Workspace Control → \<workspace\> → General**
+
+The slug is shown at the top right. Make sure **User API Key Configuration** is set: it is the config applied to every request from these users. Select the config that routes requests to your model provider: the gateway authenticates to the provider with the credentials in that provider's AIRS AI Gateway integration in Strata Cloud Manager.
+
+Mode B: note the workspace name. You select it on the gateway in step [3c](#3c-hybrid-gateway-settings-mode-b).
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: copy the workspace slug">
+
+<Info>
+🟨 Copy the workspace slug, for example `ws-example-1a2b3c`. You need it in step [2](#2-configure-your-identity-provider), when you add the claims.
+</Info>
+
+</Accordion>
+
+</div>
+
+<Frame>
+  ![Workspace slug and User API Key Configuration](/images/aigw-auth/gw-workspace-slug.png)
+</Frame>
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 1b. Organisation ID (SaaS gateway only)">
+
+#### 1b. Organisation ID (SaaS gateway only)
+
+Skip this on a hybrid gateway: it takes the organisation from its own configuration.
+
+Strata Cloud Manager currently shows the organisation ID only in the values file generated when you register a hybrid gateway. Register a temporary one to read it:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Gateway Registration → Add New Gateway**
+
+- Enter any name, for example `temp-org-id`.
+- Click **Next** through **Workspace Provisioning**, **Request Logging** and **JWT Authentication**, without changing anything, to **Configure Gateway Deployment**.
+- In **values.yaml**, find `ORGANISATIONS_TO_SYNC` under `environment → data`. Its value is the organisation ID.
+
+  <Info>
+  🟨 Copy the organisation ID, for example `example1-org2-id34-5678-90abcdef1234`. You need it in step [2](#2-configure-your-identity-provider), when you add the claims.
+  </Info>
+
+  <Frame>
+    ![values.yaml with ORGANISATIONS_TO_SYNC](/images/aigw-auth/gw-registration-orgid.png)
+  </Frame>
+
+- Click **Done**.
+- Delete the temporary gateway from the **Gateway Registration** list.
+
+The other values on this page (registry password, `PORTKEY_CLIENT_AUTH`) are secrets: do not save or share them.
+
+</Accordion>
+
+</div>
+
+### 2. Configure your identity provider
+
+<Note>
+Already set up your identity provider for Claude Code with the [Claude Code article](/guides/use-cases/claude-code-identity-provider-sign-in)? Use the same app for Codex: one app can serve both. In step 2b, add Codex's redirect URI next to Claude Code's and, for device sign-in, its device settings. The claims, groups and scopes stay as they are, and steps [1](#1-choose-the-workspace) and [3](#3-point-the-airs-ai-gateway-at-your-identity-provider) are already done.
+</Note>
+
+<Tabs>
+<Tab title="Idira">
+
+<Note>
+**IdP documentation for reference:** [Add and configure the custom OpenID Connect application](https://docs.cyberark.com/manage/latest/en/identity/applications/appscustom/openidaddconfigapp/)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Client ID | `EXAMPLE1-0000-CLID-0000-123456789ABC` |
+| Issuer | `https://example-tenant.id.cyberark.cloud/AIRS_AI_GW/` |
+| JWKS URL | `https://example-tenant.id.cyberark.cloud/OAuth2/Keys/AIRS_AI_GW` |
+
+#### 2a. Create the OpenID Connect app
+
+**Identity Administration → Apps & Widgets → Web Apps → Add Web Apps → Custom → OpenID Connect → Add**
+
+On the **Settings** tab:
+
+- Enter an **Application ID**, for example `AIRS_AI_GW`. It becomes part of the issuer and JWKS URLs.
+- Enter a **Name**.
+- Click **Save**.
+
+<Frame>
+  ![Settings: Application ID](/images/aigw-auth/idira-settings.png)
+</Frame>
+
+#### 2b. Trust
+
+**Web Apps → \<app\> → Trust**
+
+- Under **Identity Provider Configuration**:
+
+  <Info>
+  🟨 Copy the **OpenID Connect client ID**, for example `EXAMPLE1-0000-CLID-0000-123456789ABC`. You need it in step [4](#4-write-codexs-sign-in-settings).
+  </Info>
+
+- Copy the **OpenID Connect metadata URL** and open it in a new browser tab. The page shows plain text. Find these two values on it:
+
+  <Info>
+  🟨 `"issuer"`, for example `https://example-tenant.id.cyberark.cloud/AIRS_AI_GW/`. You need it in step [4](#4-write-codexs-sign-in-settings).
+  </Info>
+
+  <Info>
+  🟨 `"jwks_uri"` (the JWKS URL), for example `https://example-tenant.id.cyberark.cloud/OAuth2/Keys/AIRS_AI_GW`. You need it in step [3a](#3a-jwt-authentication).
+  </Info>
+
+  <Frame>
+    ![Trust: client ID and metadata URL](/images/aigw-auth/idira-trust-ids.png)
+  </Frame>
+
+- Leave the client secret unused: Codex does not send one, and PKCE protects its requests. Idira accepts refresh token requests without a client secret by default, so there is nothing to change here.
+-
+  🟩 Browser sign-in: redirect URI
+
+  Under **Authorized redirect URIs**, click **Add** and enter: <br/>`http://127.0.0.1:43127/callback` <br/>Port `43127` is an example: any free port works, as long as step [4](#4-write-codexs-sign-in-settings) uses the same one (`redirect_port`).
+
+  <Frame>
+    ![Trust: authorized redirect URI](/images/aigw-auth/codex-idira-trust-redirects.png)
+  </Frame>
+
+  🟦 Device sign-in
+
+  Not available: Idira does not offer device sign-in, so users sign in with the browser.
+
+#### 2c. Tokens
+
+**Web Apps → \<app\> → Tokens**
+
+| Setting | Value |
+|---|---|
+| Access and ID token lifetime | **15**  minutes |
+| Issue refresh tokens | checked |
+| Refresh token lifetime | **30**  days, or to match your sign-in session policy |
+| Refresh token idle expiration | **7**  days |
+| Refresh token behavior | **Rotate token after use** |
+| Revoke active tokens on reuse detection | checked |
+
+With rotation, each renewal returns a new refresh token, so a stolen refresh token stops working at the next renewal. Revoking on reuse detection also cancels the user's active tokens if an old refresh token is used again.
+
+<Frame>
+  ![Tokens: lifetimes and refresh token rotation](/images/aigw-auth/idira-tokens.png)
+</Frame>
+
+#### 2d. Scope
+
+**Web Apps → \<app\> → Scope → Authorized scopes → Add**
+
+Add a scope named exactly `completions.write`. Idira fills the token's `scope` claim from the authorized scopes, and the AIRS AI Gateway requires `completions.write`.
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/responses` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Codex's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+<Frame>
+  ![Scope: completions.write](/images/aigw-auth/idira-scope.png)
+</Frame>
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 2e. Claim script">
+
+#### 2e. Claim script
+
+**Web Apps → \<app\> → Tokens → Script to set custom claims and headers**
+
+Enter the script, replacing the example value with your workspace slug from step [1a](#1a-workspace):
+
+```
+setClaim('portkey_workspace', 'ws-example-1a2b3c');
+setClaim('scopes', 'completions.write');
+setClaim('email_id', LoginUser.Get('mail'));
+```
+
+On a SaaS gateway, also add this line with your organisation ID from step [1b](#1b-organisation-id-saas-gateway-only). A hybrid gateway does not need it.
+
+```
+setClaim('portkey_oid', 'example1-org2-id34-5678-90abcdef1234');
+```
+
+**Users in several workspaces:** set `portkey_workspace` by role instead of a fixed value, for example:
+
+```
+var roles = LoginUser.RoleNames;
+setClaim('portkey_workspace', roles.indexOf('Example Team A') >= 0 ? 'ws-example-1a2b3c' : 'ws-example-4d5e6f');
+```
+
+A user in both roles gets the first workspace. Each workspace needs its own **User API Key Configuration** (step [1a](#1a-workspace)). Check the result with the script editor's preview for a test user.
+
+<Frame>
+  ![Claim script](/images/aigw-auth/idira-script.png)
+</Frame>
+
+</Accordion>
+
+</div>
+
+#### 2f. Assign the user groups to the app
+
+**Web Apps → \<app\> → Permissions → Add**
+
+- Search for each group whose members use Codex and click **Add**.
+- Make sure **Run** is checked. It is by default, with **View** and **Automatically Deploy**.
+- Click **Save**.
+
+Users who are not in the app's permissions, directly or through a group, cannot sign in.
+
+<Frame>
+  ![Permissions: Add and Run](/images/aigw-auth/idira-permissions.png)
+</Frame>
+
+</Tab>
+<Tab title="Microsoft Entra ID">
+
+<Note>
+**IdP documentation for reference:** [Register an application in Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app), [Customize claims issued in the JSON web token](https://learn.microsoft.com/en-us/entra/identity-platform/jwt-claims-customization)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Client ID | `00000000-example-client-0000000000aa` |
+| Issuer | `https://login.microsoftonline.com/<tenant ID>/v2.0` |
+| JWKS URL | `https://login.microsoftonline.com/<tenant ID>/discovery/v2.0/keys?appid=<client ID>` |
+
+#### 2a. Register the app
+
+**Microsoft Entra admin center → Entra ID → App registrations → New registration**
+
+- Enter a name, for example `AIRS AI Gateway`.
+- **Supported account types**: **Single tenant only - (\<your directory\>)**.
+- Leave **Redirect URI** empty. Step [2b](#2b-edit-the-app-manifest) adds it.
+- Click **Register**.
+
+<Info>
+🟨 From the app's **Overview**, copy the **Application (client) ID**, for example `00000000-example-client-0000000000aa`. You need it in steps [2c](#2c-add-the-api-permission) and 4.
+</Info>
+
+<Frame>
+  ![App overview: Application (client) ID and Directory (tenant) ID](/images/aigw-auth/entra-overview.png)
+</Frame>
+
+On the same **Overview**, find the **Directory (tenant) ID**, for example `00000000-example-tenant-0000000000bb`. Put it and the client ID into these two addresses:
+
+<Info>
+🟨 Issuer, with your tenant ID: `https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/v2.0`. You need it in step [4](#4-write-codexs-sign-in-settings).
+</Info>
+
+<Info>
+🟨 JWKS URL, with your tenant ID and client ID: `https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/discovery/v2.0/keys?appid=00000000-example-client-0000000000aa`. You need it in step [3a](#3a-jwt-authentication).
+</Info>
+
+The `?appid=` part returns the keys used for this app's tokens, which Microsoft requires for apps with custom claims.
+
+Microsoft documents `login.microsoftonline.com` for this address. If the AIRS AI Gateway cannot download the keys from it (`fetch failed`, see Troubleshooting), use `login.windows.net` instead, and if **Internal Egress Allowlist** is on, add that host to it in step [3a](#3a-jwt-authentication): Microsoft's older address for the same service, which returns identical keys. The issuer in step [4](#4-write-codexs-sign-in-settings) stays `login.microsoftonline.com` either way, because that is the address Entra ID puts in the token.
+
+**Token lifetimes:** Entra ID issues access tokens valid for 60 to 90 minutes and refresh tokens valid for 90 days. Neither can be changed in the portal. To make users sign in again more often, use a Conditional Access **Sign-in frequency** policy for the app.
+
+#### 2b. Edit the app manifest
+
+**App registrations → \<app\> → Manifest**
+
+This step sets the token settings, plus the redirect URI for browser sign-in (the portal's redirect URI box does not accept `http://127.0.0.1` addresses) or public client flows for device sign-in. Every property below is already in the manifest: find it and change its value. Don't add or delete lines. If the line ends with a comma, keep the comma.
+
+Open the part for the sign-in your users need. Need both? Follow both parts: the first two lines are the same in each, so you change them once.
+
+<div style={{borderLeft: "4px solid rgb(34,150,70)", background: "rgba(34,150,70,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="🟩 For browser sign-in, continue here">
+
+1. Find the line that starts with `"acceptMappedClaims"` (inside `"api"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "acceptMappedClaims": true,
+   ```
+
+2. Find the line that starts with `"requestedAccessTokenVersion"` (inside `"api"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "requestedAccessTokenVersion": 2,
+   ```
+
+3. Find the line that starts with `"redirectUris"` (inside `"publicClient"`, not `"web"` or `"spa"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "redirectUris": [ "http://127.0.0.1/callback" ]
+   ```
+
+4. Click **Save**. If Entra ID shows an error, a comma or quote is missing: compare each line with the ones above.
+
+<Frame>
+  ![Browser sign-in: acceptMappedClaims, requestedAccessTokenVersion and the redirect URI under publicClient](/images/aigw-auth/codex-entra-manifest-browser.png)
+</Frame>
+
+</Accordion>
+
+</div>
+
+<div style={{borderLeft: "4px solid rgb(20,110,230)", background: "rgba(20,110,230,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="🟦 For device sign-in, continue here">
+
+1. Find the line that starts with `"acceptMappedClaims"` (inside `"api"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "acceptMappedClaims": true,
+   ```
+
+2. Find the line that starts with `"requestedAccessTokenVersion"` (inside `"api"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "requestedAccessTokenVersion": 2,
+   ```
+
+3. Find the line that starts with `"isFallbackPublicClient"` (near the top, not inside any `{ }` block) and change the value after the colon, so the line looks like this:
+
+   ```
+   "isFallbackPublicClient": true,
+   ```
+
+4. Click **Save**. If Entra ID shows an error, a comma or quote is missing: compare each line with the ones above.
+
+<Frame>
+  ![Manifest: isFallbackPublicClient, acceptMappedClaims and requestedAccessTokenVersion](/images/aigw-auth/codex-entra-manifest-device.png)
+</Frame>
+
+</Accordion>
+
+</div>
+
+What these settings do:
+
+- **Mode A only:** in Mode B, which adds no claims, you can leave `acceptMappedClaims` as it is. `acceptMappedClaims: true` allows the custom claims added in step [2e](#2e-add-the-claims-the-airs-ai-gateway-reads). Without it, sign-in fails with `AADSTS50146`. Set it only on a single-tenant app, as in step [2a](#2a-register-the-app).
+- `requestedAccessTokenVersion: 2` makes Entra ID issue the token format that matches the JWKS URL in step [2a](#2a-register-the-app).
+- 🟩 `redirectUris` under `publicClient` registers the address as a desktop app, which uses no client secret. Entra ID ignores the port on `127.0.0.1` addresses, so this one entry covers the port Codex picks for each sign-in, and step [4](#4-write-codexs-sign-in-settings) sets no `redirect_port`.
+- 🟦 `isFallbackPublicClient: true` is the same as **Authentication** → **Allow public client flows** → **Yes**. Without it, device sign-in fails with `AADSTS7000218`. If your organisation blocks device code flow with a Conditional Access policy, this app needs an exception.
+
+#### 2c. Add the API permission
+
+**App registrations → \<app\> → Expose an API**
+
+- Next to **Application ID URI**, click **Add**:
+
+  - Keep the proposed `api://00000000-example-client-0000000000aa`.
+  - Click **Save**.
+
+- Click **Add a scope**:
+
+  - **Scope name**: `completions.write`
+  - **Who can consent**: **Admins only**
+  - **Admin consent display name** and **description**: any text, for example `Call AI models through the AI Gateway`
+  - **State**: keep **Enabled**
+  - Click **Add scope**.
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/responses` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Codex's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+<Frame>
+  ![Expose an API: completions.write scope](/images/aigw-auth/entra-scope.png)
+</Frame>
+
+**App registrations → \<app\> → API permissions → Add a permission → My APIs → \<app\>**
+
+<Frame>
+  ![Request API permissions: My APIs](/images/aigw-auth/entra-myapis.png)
+</Frame>
+
+- Select **Delegated permissions**.
+- Check **completions.write**.
+- Click **Add permissions**.
+- Click **Grant admin consent for \<your directory\>**, so users are not asked to approve it.
+- Click **Yes**.
+- Check that **Status** shows **Granted for \<your directory\>**.
+
+<Frame>
+  ![API permissions: admin consent granted](/images/aigw-auth/entra-consent.png)
+</Frame>
+
+Requesting this permission makes Entra ID issue an access token for the app itself. A token issued for Microsoft Graph, which is what you get without it, cannot be validated by the AIRS AI Gateway.
+
+#### 2d. Assign the user groups to the app
+
+**Entra ID → Enterprise apps → All applications → \<app\> → Properties**
+
+- Set **Assignment required?** to **Yes**. Without it, every user in the directory can sign in.
+- Click **Save**.
+
+<Frame>
+  ![Enterprise app properties: Assignment required](/images/aigw-auth/entra-props.png)
+</Frame>
+
+**Enterprise apps → \<app\> → Users and groups → Add user/group**
+
+- Under **Users and groups**, click **None Selected**.
+- Select each group whose members use Codex.
+- Click **Select**.
+- Click **Assign**.
+
+Users who are not assigned, directly or through a group, cannot sign in.
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 2e. Add the claims the AIRS AI Gateway reads">
+
+#### 2e. Add the claims the AIRS AI Gateway reads
+
+**Enterprise apps → \<app\> → Single sign-on → Attributes & Claims → Edit**
+
+<Frame>
+  ![Single sign-on: Attributes & Claims, Edit](/images/aigw-auth/entra-sso.png)
+</Frame>
+
+Ignore the banner saying OIDC applications require custom signing keys: `acceptMappedClaims` from step [2b](#2b-edit-the-app-manifest) covers this. For each row in the table below:
+
+- Click **Add new claim**.
+- **Name**: the claim name.
+- Leave **Namespace** empty.
+- **Source**: keep **Attribute**.
+- **Source attribute**: type the value, then pick it from the list:
+
+  - For a fixed value, pick the entry in quotes, for example `"completions.write"`.
+  - For `user.mail`, pick the entry without quotes. The quoted one would put the literal text in the token.
+
+- Click **Save**.
+
+| Name | Source attribute | Purpose |
+|---|---|---|
+| `portkey_workspace` | `ws-example-1a2b3c`  (workspace slug from step  [1a](#1a-workspace) ) | AIRS AI Gateway workspace (required) |
+| `portkey_oid` | `example1-org2-id34-5678-90abcdef1234`  (organisation ID from step  [1b](#1b-organisation-id-saas-gateway-only) ) | AIRS AI Gateway organisation (SaaS gateway only; not needed on a hybrid gateway) |
+| `scopes` | `completions.write` | permission to call models (required). Entra ID puts the permission from step  [2c](#2c-add-the-api-permission)  in a claim named  `scp` , which the AIRS AI Gateway does not read. |
+| `email_id` | `user.mail` | user identity in the AIRS AI Gateway logs |
+
+<Frame>
+  ![Manage claim: portkey_workspace with a fixed value](/images/aigw-auth/entra-claim.png)
+</Frame>
+
+<Frame>
+  ![Attributes & Claims: the three claims](/images/aigw-auth/entra-claims-list.png)
+</Frame>
+
+**Users in several workspaces:** open the `portkey_workspace` claim, expand **Claim conditions**, and add one row per group:
+
+- **User type**: **Members**
+- **Scoped Groups**: the group
+- **Source**: **Attribute**, with that group's workspace slug as the value
+
+When a user matches several rows, the last matching row wins. Each workspace needs its own **User API Key Configuration** (step [1a](#1a-workspace)).
+
+</Accordion>
+
+</div>
+
+</Tab>
+<Tab title="Okta">
+
+<Note>
+**IdP documentation for reference:** [Create OpenID Connect app integrations](https://help.okta.com/en-us/content/topics/apps/apps_app_integration_wizard_oidc.htm), [Customize tokens returned from Okta with custom claims](https://developer.okta.com/docs/guides/customize-tokens-returned-from-okta/main/)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Issuer URI | `https://example-org.okta.com/oauth2/default` |
+| Client ID | `0oaEXAMPLEclientID123` |
+| JWKS URL | `https://example-org.okta.com/oauth2/default/v1/keys` |
+
+#### 2a. Choose the authorization server
+
+**Okta Admin Console → Security → API → Authorization Servers**
+
+Use **default** or a dedicated custom authorization server. Tokens from Okta's org authorization server (`https://example-org.okta.com/oauth2/v1/…`) cannot be validated by the AIRS AI Gateway.
+
+<Info>
+🟨 Copy the **Issuer URI**, for example `https://example-org.okta.com/oauth2/default`. You need it in step [4](#4-write-codexs-sign-in-settings).
+</Info>
+
+<Frame>
+  ![Authorization servers and issuer URI](/images/aigw-auth/okta-authz-servers.png)
+</Frame>
+
+The JWKS URL is the issuer followed by `/v1/keys`. To confirm: click the server name → **Settings**, open the **Metadata URI** link in your browser and find `"jwks_uri"` on the page.
+
+<Info>
+🟨 Copy the JWKS URL, for example `https://example-org.okta.com/oauth2/default/v1/keys`. You need it in step [3a](#3a-jwt-authentication).
+</Info>
+
+<Frame>
+  ![Authorization server settings: issuer and metadata URI](/images/aigw-auth/okta-authz-settings.png)
+</Frame>
+
+#### 2b. Create the app integration
+
+**Applications → Applications → Create App Integration**
+
+- On the first page:
+
+  - Select **OIDC - OpenID Connect**.
+  - Select **Native Application**. A native app has no client secret, so nothing secret is distributed to user computers.
+  - Click **Next**.
+
+  <Frame>
+    ![Create app integration: OIDC, Native Application](/images/aigw-auth/okta-create-app.png)
+  </Frame>
+
+- On the next page:
+
+  Open the part for the sign-in your users need. Need both? Follow both parts.
+
+  <div style={{borderLeft: "4px solid rgb(34,150,70)", background: "rgba(34,150,70,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+  <Accordion title="🟩 For browser sign-in, continue here">
+
+  - Enter a name.
+  - Select **Use Okta-generated client ID**.
+  - Under **Grant type**, check **Refresh Token**. Keep **Authorization Code** checked (Okta checks it for you).
+  - Replace the sign-in redirect URI with: <br/>`http://127.0.0.1:43127/callback` <br/>Port `43127` is an example: any free port works, as long as step [4](#4-write-codexs-sign-in-settings) uses the same one (`redirect_port`).
+
+  <Frame>
+    ![Browser sign-in: name, client ID, Authorization Code and Refresh Token grants, redirect URIs](/images/aigw-auth/codex-okta-new-native-app-browser.png)
+  </Frame>
+
+  </Accordion>
+
+  </div>
+
+  <div style={{borderLeft: "4px solid rgb(20,110,230)", background: "rgba(20,110,230,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+  <Accordion title="🟦 For device sign-in, continue here">
+
+  - Enter a name.
+  - Select **Use Okta-generated client ID**.
+  - Under **Grant type**, check **Refresh Token** and **Device Authorization**.
+  - If you also use browser sign-in, follow its part for **Authorization Code** and the redirect URI. Otherwise leave them as they are: device sign-in does not use them.
+
+  <Frame>
+    ![Device sign-in: name, client ID, Refresh Token and Device Authorization grants](/images/aigw-auth/codex-okta-new-native-app-device.png)
+  </Frame>
+
+  For an app you created earlier: the app's **General** tab → **General Settings** → **Edit** → **Grant type** → check **Device Authorization** → **Save**.
+
+  <Frame>
+    ![Existing app: General Settings in edit mode with Device Authorization checked](/images/aigw-auth/codex-okta-app-device-grant.png)
+  </Frame>
+
+  </Accordion>
+
+  </div>
+
+- Under **Assignments**:
+
+  - Select **Limit access to selected groups** and pick the groups, or **Skip group assignment for now**. Step [2c](#2c-assign-the-user-groups-to-the-app) shows where to add groups later.
+  - Click **Save**.
+
+  <Frame>
+    ![Assignments](/images/aigw-auth/okta-new-native-app-2.png)
+  </Frame>
+
+- On the app's **General** tab, confirm:
+
+  - **Client authentication** is **None**.
+  - 🟩 **Require PKCE as additional verification** is checked (browser sign-in only; it does not affect device sign-in).
+
+  <Info>
+  🟨 Copy the **Client ID**, for example `0oaEXAMPLEclientID123`. You need it in step [4](#4-write-codexs-sign-in-settings).
+  </Info>
+
+  <Frame>
+    ![Client ID, client authentication None, PKCE](/images/aigw-auth/okta-app-client-credentials.png)
+  </Frame>
+
+- Further down the same tab, in **General Settings**:
+
+  - Click **Edit**.
+  - Under **Refresh Token**, select **Rotate token after every use**. A stolen refresh token then stops working at the next renewal.
+  - Click **Save** at the bottom of **General Settings**.
+
+  <Frame>
+    ![Refresh token rotation](/images/aigw-auth/okta-app-refresh-rotation.png)
+  </Frame>
+
+#### 2c. Assign the user groups to the app
+
+**Applications → Applications → \<app\> → Assignments → Assign → Assign to Groups**
+
+- Click **Assign** next to each group whose members use Codex.
+- Click **Done**.
+
+Users who are not assigned, directly or through a group, cannot sign in.
+
+<Frame>
+  ![App assignments: assign to groups](/images/aigw-auth/okta-app-assignments.png)
+</Frame>
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 2d. Add the claims the AIRS AI Gateway reads">
+
+#### 2d. Add the claims the AIRS AI Gateway reads
+
+**Security → API → Authorization Servers → \<server\> → Claims → Add Claim**
+
+Add one claim per row. For each:
+
+- **Include in token type**: **Access Token** / **Always**
+- **Value type**: **Expression**
+- **Value**: from the table. Literal values need the double quotes.
+- **Include in**: **Any scope**
+- Click **Create**.
+
+| Name | Value | Purpose |
+|---|---|---|
+| `portkey_workspace` | `"ws-example-1a2b3c"`  (workspace slug from step  [1a](#1a-workspace) ) | AIRS AI Gateway workspace (required) |
+| `portkey_oid` | `"example1-org2-id34-5678-90abcdef1234"`  (organisation ID from step  [1b](#1b-organisation-id-saas-gateway-only) ) | AIRS AI Gateway organisation (SaaS gateway only; not needed on a hybrid gateway) |
+| `scopes` | `"completions.write"` | permission to call models (required) |
+| `email_id` | `user.email` | user identity in the AIRS AI Gateway logs |
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/responses` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Codex's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+<Frame>
+  ![Claim settings](/images/aigw-auth/okta-claim-edit.png)
+</Frame>
+
+<Frame>
+  ![Claims list](/images/aigw-auth/okta-claims.png)
+</Frame>
+
+**Users in several workspaces:** set `portkey_workspace` by group instead of a fixed value, for example `isMemberOfGroupName("Example Team A") ? "ws-example-1a2b3c" : "ws-example-4d5e6f"`. A user in both groups gets the first workspace. Each workspace needs its own **User API Key Configuration** (step [1a](#1a-workspace)).
+
+</Accordion>
+
+</div>
+
+#### 2e. Allow the app to get tokens
+
+**Security → API → Authorization Servers → \<server\> → Access Policies**
+
+Make sure a policy applies to the app (if none does: **Add New Access Policy** → **Assign to** the app), and that its rule allows the following. For both browser and device sign-in, check both grant types.
+
+| Setting | Value |
+|---|---|
+| Grant type | 🟩  **Authorization Code** , for browser sign-in |
+| Grant type | 🟦  **Device Authorization** , for device sign-in |
+| User is | **Any user assigned the app** |
+| Scopes requested | **Any scopes** , or at least  `openid` ,  `profile` ,  `offline_access` |
+| Access token lifetime | **15 minutes**  recommended, at most 1 hour. |
+| Refresh token lifetime | **90 days** ,  **but will expire if not used every 7 days** . Match your sign-in session policy. |
+
+<Frame>
+  ![Access policy rule](/images/aigw-auth/okta-policy-rule.png)
+</Frame>
+
+</Tab>
+<Tab title="PingOne">
+
+<Note>
+**IdP documentation for reference:** [Adding a custom resource](https://docs.pingidentity.com/pingone/applications/p1_adding_custom_resource.html), [Customizing access tokens](https://docs.pingidentity.com/pingone/applications/p1_customize_access_token.html), [Editing an application - Native](https://docs.pingidentity.com/pingone/applications/p1_edit_application_native.html), [Application access control](https://docs.pingidentity.com/pingone/applications/p1_application_access_control.html)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Client ID | `example2-clnt-id34-5678-90abcdef5678` |
+| Issuer | `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as` |
+| JWKS URL | `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as/jwks` |
+
+#### 2a. Create the resource with the claims and scope
+
+**PingOne admin console → \<environment\> → Applications → Resources → +**
+
+In PingOne, the claims and scopes of an access token belong to a custom resource.
+
+- On **Create Resource Profile**:
+
+  - Enter a **Resource Name**, for example `AIRS AI Gateway`. PingOne accepts letters, digits, spaces, dashes, periods and underscores, but not brackets.
+  - Enter an **Audience**, for example `https://aigw.example.com`. It is an identifier, not an address; the AIRS AI Gateway does not check it.
+  - Set **Access token time to live** to **3600** seconds or less.
+  - Click **Next**.
+
+  <Frame>
+    ![Resource profile: audience and access token time to live](/images/aigw-auth/ping-resource-overview.png)
+  </Frame>
+
+- On **Attributes**: in Mode B, keep the default `sub` attribute and click **Next**. **Mode A only:** click **+ Add** for each row of the table. For an expression, click the gear icon next to the mapping, enter the value, click **Test Expression**, then **Save**. Literal values need the single quotes. Keep the default `sub` attribute. Then click **Next**.
+
+  | Attribute | PingOne mapping | Purpose |
+  |---|---|---|
+  | `portkey_workspace` | Expression:  `'ws-example-1a2b3c'`  (workspace slug from step  [1a](#1a-workspace) ) | AIRS AI Gateway workspace (required) |
+  | `portkey_oid` | Expression:  `'example1-org2-id34-5678-90abcdef1234'`  (organisation ID from step  [1b](#1b-organisation-id-saas-gateway-only) ) | AIRS AI Gateway organisation (SaaS gateway only; not needed on a hybrid gateway) |
+  | `email_id` | **Email Address** | user identity in the AIRS AI Gateway logs |
+
+  <Frame>
+    ![Build and Test Expression for portkey_workspace](/images/aigw-auth/ping-expression.png)
+  </Frame>
+
+  <Frame>
+    ![Resource attributes: email_id, portkey_oid, portkey_workspace, sub](/images/aigw-auth/ping-resource-attributes.png)
+  </Frame>
+
+- On **Scopes**, click **+ Add Scope**, enter `completions.write` as the **Scope Name**, and click **Save**.
+
+  <Frame>
+    ![Resource scope completions.write](/images/aigw-auth/ping-resource-scopes.png)
+  </Frame>
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/responses` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Codex's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+PingOne writes the scopes it grants into the token's `scope` claim, which the AIRS AI Gateway reads. Do not add an attribute named `scope`.
+
+#### 2b. Create the app
+
+**Applications → Applications → +**
+
+- On **Add Application**:
+
+  - Enter an **Application Name**.
+  - Select **Native**. A native app has no client secret, so nothing secret is distributed to user computers.
+  - Click **Save**.
+
+  <Frame>
+    ![Add Application: name and Native type](/images/aigw-auth/ping-add-app.png)
+  </Frame>
+
+- On the app's **Configuration** tab, click the pencil icon.
+
+  Open the part for the sign-in your users need. Need both? Follow both parts.
+
+  <div style={{borderLeft: "4px solid rgb(34,150,70)", background: "rgba(34,150,70,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+  <Accordion title="🟩 For browser sign-in, continue here">
+
+  - Under **Grant Type**, check **Refresh Token**. Keep the default refresh token durations or match them to your sign-in session policy.
+  - Under **Grant Type**, keep **Authorization Code** with **PKCE Enforcement** set to **S256\_REQUIRED**.
+  - Under **Redirect URIs**, add: <br/>`http://127.0.0.1:43127/callback` <br/>Port `43127` is an example: any free port works, as long as step [4](#4-write-codexs-sign-in-settings) uses the same one (`redirect_port`).
+  - Confirm **Token Endpoint Authentication Method** is **None**.
+  - Click **Save**.
+
+  <Frame>
+    ![Grant types: Authorization Code with PKCE, Refresh Token](/images/aigw-auth/ping-app-grants.png)
+  </Frame>
+
+  <Frame>
+    ![Redirect URIs and token endpoint authentication method None](/images/aigw-auth/codex-ping-app-redirects.png)
+  </Frame>
+
+  </Accordion>
+
+  </div>
+
+  <div style={{borderLeft: "4px solid rgb(20,110,230)", background: "rgba(20,110,230,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+  <Accordion title="🟦 For device sign-in, continue here">
+
+  - Under **Grant Type**, check **Refresh Token**. Keep the default refresh token durations or match them to your sign-in session policy.
+  - Under **Grant Type**, check **Device Authorization**. Keep its defaults: leave **Device Path ID** and **Device Custom Verification URI** empty, **Device Authorization Timeout** 10 minutes, **Device Polling Interval** 5 seconds.
+  - If you also use browser sign-in, follow its part for **Authorization Code**. Otherwise leave it as it is: device sign-in does not use it.
+  - Confirm **Token Endpoint Authentication Method** is **None**.
+  - Click **Save**.
+
+  <Frame>
+    ![Grant types: Device Authorization with its defaults, Refresh Token](/images/aigw-auth/codex-ping-app-grants-device.png)
+  </Frame>
+
+  <Frame>
+    ![Token endpoint authentication method None](/images/aigw-auth/codex-ping-app-token-auth.png)
+  </Frame>
+
+  </Accordion>
+
+  </div>
+
+- Turn on the toggle at the top of the app: new apps start disabled.
+
+  <Info>
+  🟨 Copy the **Client ID** from the app's **Overview** tab, for example `example2-clnt-id34-5678-90abcdef5678`. You need it in step [4](#4-write-codexs-sign-in-settings).
+  </Info>
+
+  <Frame>
+    ![App overview: Client ID and the enable toggle](/images/aigw-auth/ping-app-overview.png)
+  </Frame>
+
+- On the same **Overview** tab, under **Connection Details**, the issuer is **Issuer ID** and the JWKS URL is **JWKS Endpoint**. The host depends on your PingOne region: `auth.pingone.com` (North America), `auth.pingone.eu`, `auth.pingone.ca`, `auth.pingone.asia` or `auth.pingone.com.au`.
+
+  <Info>
+  🟨 Copy the **Issuer ID**, for example `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as`. You need it in step [4](#4-write-codexs-sign-in-settings).
+  </Info>
+
+  <Info>
+  🟨 Copy the **JWKS Endpoint**, for example `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as/jwks`. You need it in step [3a](#3a-jwt-authentication).
+  </Info>
+
+  <Frame>
+    ![Connection details: Issuer ID and JWKS Endpoint](/images/aigw-auth/ping-app-connection.png)
+  </Frame>
+
+#### 2c. Allow the app to request the scopes
+
+**Applications → Applications → \<app\> → Resources → pencil icon**
+
+- Select `completions.write` under the resource from step [2a](#2a-create-the-resource-with-the-claims-and-scope), and `profile` under **OpenID Connect**. `openid` is always granted.
+- Click **Save**.
+
+A scope reaches the token only when it exists on the resource, is allowed here, and is requested in Codex's sign-in settings (step [4](#4-write-codexs-sign-in-settings)).
+
+<Frame>
+  ![Allowed scopes: completions.write, openid, profile](/images/aigw-auth/ping-app-resources.png)
+</Frame>
+
+#### 2d. Assign the user groups to the app
+
+**Applications → Applications → \<app\> → Access → pencil icon**
+
+- Under **Group Membership Policy**, select each group whose members use Codex.
+- Click **Save**.
+
+With no group listed, every user in the environment can sign in.
+
+<Frame>
+  ![Access: group membership policy](/images/aigw-auth/ping-app-access.png)
+</Frame>
+
+</Tab>
+</Tabs>
+
+### 3. Point the AIRS AI Gateway at your identity provider
+
+#### 3a. JWT Authentication
+
+If **Internal Egress Allowlist** is turned on, first allow the gateway to reach your identity provider:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Security → Internal Egress Allowlist → Add Hostname**
+
+- Enter the host of your JWKS URL from step [2](#2-configure-your-identity-provider), for example `example-org.okta.com`, `login.microsoftonline.com` or `auth.pingone.com`, and save.
+
+While the allowlist is on, Strata Cloud Manager refuses a JWKS URL whose host is not on it, with `not in your organisation's allowed hosts`. If it is off, skip this part.
+
+Then set the JWKS URL:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Authentication → JWT Authentication**
+
+- Turn on **JWT Authentication**.
+- Select **JWKS URL** and paste the JWKS URL from step [2](#2-configure-your-identity-provider).
+- Leave **JWT Validation Settings** empty.
+- Click **Save**.
+
+  <Frame>
+    ![JWT Authentication, example with an Okta JWKS URL](/images/aigw-auth/gw-jwt-okta.png)
+  </Frame>
+
+Use the URL rather than **JWKS JSON**, because identity providers rotate their keys. The JWKS URL applies to the SaaS gateway, to every hybrid gateway that does not override it (see below), and to every workspace, so all of them trust this one identity provider. Changing it to another provider stops sign-ins through the previous one.
+
+A hybrid gateway can have its own JWT settings, which replace these for that gateway only. If its users are rejected although the settings above are right, check whether the override is on:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Gateway Registration → pencil icon next to the gateway → JWT Authentication**
+
+When the switch is off, the gateway uses the settings above. You can also set the override when you add a gateway (**Add New Gateway** → **JWT Authentication**).
+
+<Frame>
+  ![Per-gateway JWT Authentication override](/images/aigw-auth/gw-registration-jwt-override.png)
+</Frame>
+
+The change reaches the gateways in about a minute.
+
+#### 3b. Block Inline Configurations
+
+**Admin Settings → Security → Inline Configuration**
+
+Turn on **Block Inline Configurations**, so a client cannot choose its own provider or config and bypass the workspace's **User API Key Configuration**.
+
+<Frame>
+  ![Block Inline Configurations](/images/aigw-auth/gw-security-inline.png)
+</Frame>
+
+#### 3c. Hybrid gateway settings (Mode B)
+
+Mode B only. The token names no workspace and no permission, so the hybrid gateway takes them from its own settings. Make these settings on every hybrid gateway these users reach.
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Gateway Registration → pencil icon next to the gateway**
+
+For a new gateway: **Add New Gateway** → **Workspace Provisioning**.
+
+- Select **Allow Specific Workspaces** and turn on the workspace from step [1a](#1a-workspace). Requests from these users go to the first workspace in the list.
+
+Then, in the gateway's **values.yaml**, under `environment → data`, add these lines and redeploy the gateway:
+
+```yaml
+JWT_LOCAL_AUTH_DEFAULT_SCOPES: "completions.write"
+JWT_JIT_USER_ACCESS: "ON"
+```
+
+- `JWT_LOCAL_AUTH_DEFAULT_SCOPES` gives every token the permission to call models, so the identity provider does not have to add it.
+- `JWT_JIT_USER_ACCESS`: recent gateway versions (for example 2.36) accept a user's token only if that user is a member of the workspace. Users who exist only in your identity provider, and are not synced into the workspace through Cloud Identity Engine Directory Sync, are otherwise rejected with 403 `User is not a member of the resolved workspace` (error code 033). Budgets and policies still apply to them. A per-user budget policy uses the key `metadata._user`, which holds the part of the user's email before the @, for example `jdoe`.
+- `ORGANISATIONS_TO_SYNC`, already in the file, must list one organisation.
+
+<Note>
+**Note:** in Mode A, `JWT_JIT_USER_ACCESS: "ON"` is needed on recent hybrid gateway versions too, for the same reason. See [Integration modes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#integration-modes) for both modes.
+</Note>
+
+### 4. Write Codex's sign-in settings
+
+The sign-in needs **Codex CLI 0.166.0 or later** (tested with 0.177.4).
+
+Create a file named `config.toml` with the content for your identity provider, and replace the example values with yours. Step [5a](#5a-put-the-settings-on-users-computers) puts it on users' computers. If users already have a `config.toml`, merge these lines into it, and keep `model` and `model_provider` above the first line in square brackets. All fields are described in [Configuration reference](https://developers.openai.com/codex/config-file/config-reference).
+
+<Tabs>
+<Tab title="Idira">
+
+```toml
+model = "example-model"
+model_provider = "airs-ai-gateway"
+
+[model_providers.airs-ai-gateway]
+name = "Prisma AIRS AI Gateway"
+base_url = "https://example.gateway.address/v1"
+wire_api = "responses"
+requires_openai_auth = false
+
+[model_providers.airs-ai-gateway.gateway_oauth]
+authorization_url = "https://example-tenant.id.cyberark.cloud/OAuth2/Authorize/AIRS_AI_GW"
+token_url = "https://example-tenant.id.cyberark.cloud/OAuth2/Token/AIRS_AI_GW"
+client_id = "EXAMPLE1-0000-CLID-0000-123456789ABC"
+scopes = ["openid", "profile", "completions.write"]
+redirect_port = 43127
+```
+
+- `model`: a model name that the config from step [1a](#1a-workspace) routes to your model provider. If Codex does not know the name, it warns **Model metadata for … not found** and uses generic settings; give it a [model catalog](https://developers.openai.com/codex/enterprise/roll-out-a-gateway#use-a-model-catalog-for-custom-names) for that name.
+- `base_url`: your AIRS AI Gateway address followed by `/v1`. It must start with `https://`. `requires_openai_auth = false` keeps Codex from asking for an OpenAI sign-in.
+- `airs-ai-gateway` is a name you choose: use the same one in `model_provider` and in both table names.
+- `authorization_url`, `token_url`: `"authorization_endpoint"` and `"token_endpoint"` on the metadata page from step [2b](#2b-trust).
+- `client_id`: the client ID from step [2b](#2b-trust).
+- `scopes`: `openid profile` are the standard sign-in scopes. `completions.write` must be requested, because Idira only puts scopes the app asks for into the token (step [2d](#2d-scope)). Idira issues the refresh token because of the **Issue refresh tokens** setting (step [2c](#2c-tokens)).
+- `redirect_port`: the port of the redirect URI from step [2b](#2b-trust).
+- 🟦 No `device_authorization_url`: Idira does not offer device sign-in.
+
+</Tab>
+<Tab title="Microsoft Entra ID">
+
+```toml
+model = "example-model"
+model_provider = "airs-ai-gateway"
+
+[model_providers.airs-ai-gateway]
+name = "Prisma AIRS AI Gateway"
+base_url = "https://example.gateway.address/v1"
+wire_api = "responses"
+requires_openai_auth = false
+
+[model_providers.airs-ai-gateway.gateway_oauth]
+authorization_url = "https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/oauth2/v2.0/authorize"
+token_url = "https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/oauth2/v2.0/token"
+client_id = "00000000-example-client-0000000000aa"
+scopes = ["openid", "profile", "offline_access", "api://00000000-example-client-0000000000aa/completions.write"]
+device_authorization_url = "https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/oauth2/v2.0/devicecode"
+```
+
+- `model`: a model name that the config from step [1a](#1a-workspace) routes to your model provider. If Codex does not know the name, it warns **Model metadata for … not found** and uses generic settings; give it a [model catalog](https://developers.openai.com/codex/enterprise/roll-out-a-gateway#use-a-model-catalog-for-custom-names) for that name.
+- `base_url`: your AIRS AI Gateway address followed by `/v1`. It must start with `https://`. `requires_openai_auth = false` keeps Codex from asking for an OpenAI sign-in.
+- `airs-ai-gateway` is a name you choose: use the same one in `model_provider` and in both table names.
+- `authorization_url`, `token_url`: your issuer from step [2a](#2a-register-the-app) without `/v2.0`, followed by `/oauth2/v2.0/authorize` and `/oauth2/v2.0/token`.
+- `client_id`: the client ID from step [2a](#2a-register-the-app).
+- `scopes`: `openid profile` are the standard sign-in scopes. `offline_access` makes Entra ID issue a refresh token, so users don't have to sign in again every hour. `api://<client ID>/completions.write` is the permission from step [2c](#2c-add-the-api-permission); the `api://` prefix makes Entra ID issue the token for your app, with your custom claims, instead of a Microsoft Graph token.
+- 🟩 No `redirect_port`: Entra ID ignores the port of a `127.0.0.1` redirect URI (step [2b](#2b-edit-the-app-manifest)), so Codex picks a free port for each sign-in.
+- 🟦 `device_authorization_url`: the same address ending in `/oauth2/v2.0/devicecode`. With `device_authorization_url`, Codex showed a code in our tests; without it, Codex opens the browser. Leave it out if you use only browser sign-in.
+
+</Tab>
+<Tab title="Okta">
+
+```toml
+model = "example-model"
+model_provider = "airs-ai-gateway"
+
+[model_providers.airs-ai-gateway]
+name = "Prisma AIRS AI Gateway"
+base_url = "https://example.gateway.address/v1"
+wire_api = "responses"
+requires_openai_auth = false
+
+[model_providers.airs-ai-gateway.gateway_oauth]
+authorization_url = "https://example-org.okta.com/oauth2/default/v1/authorize"
+token_url = "https://example-org.okta.com/oauth2/default/v1/token"
+client_id = "0oaEXAMPLEclientID123"
+scopes = ["openid", "profile", "offline_access"]
+redirect_port = 43127
+device_authorization_url = "https://example-org.okta.com/oauth2/default/v1/device/authorize"
+```
+
+- `model`: a model name that the config from step [1a](#1a-workspace) routes to your model provider. If Codex does not know the name, it warns **Model metadata for … not found** and uses generic settings; give it a [model catalog](https://developers.openai.com/codex/enterprise/roll-out-a-gateway#use-a-model-catalog-for-custom-names) for that name.
+- `base_url`: your AIRS AI Gateway address followed by `/v1`. It must start with `https://`. `requires_openai_auth = false` keeps Codex from asking for an OpenAI sign-in.
+- `airs-ai-gateway` is a name you choose: use the same one in `model_provider` and in both table names.
+- `authorization_url`, `token_url`: the issuer from step [2a](#2a-choose-the-authorization-server), followed by `/v1/authorize` and `/v1/token`.
+- `client_id`: the client ID from step [2b](#2b-create-the-app-integration).
+- `scopes`: `openid profile` are the standard sign-in scopes. `offline_access` makes Okta issue a refresh token, together with the **Refresh Token** grant (step [2b](#2b-create-the-app-integration)). Don't add `completions.write`: the `scopes` claim from step [2d](#2d-add-the-claims-the-airs-ai-gateway-reads) puts it in every token, and requesting it fails with `invalid_scope`.
+- 🟩 `redirect_port`: the port of the sign-in redirect URI from step [2b](#2b-create-the-app-integration).
+- 🟦 `device_authorization_url`: the issuer followed by `/v1/device/authorize`. With `device_authorization_url`, Codex showed a code in our tests; without it, Codex opens the browser. Leave it out if you use only browser sign-in.
+
+</Tab>
+<Tab title="PingOne">
+
+```toml
+model = "example-model"
+model_provider = "airs-ai-gateway"
+
+[model_providers.airs-ai-gateway]
+name = "Prisma AIRS AI Gateway"
+base_url = "https://example.gateway.address/v1"
+wire_api = "responses"
+requires_openai_auth = false
+
+[model_providers.airs-ai-gateway.gateway_oauth]
+authorization_url = "https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as/authorize"
+token_url = "https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as/token"
+client_id = "example2-clnt-id34-5678-90abcdef5678"
+scopes = ["openid", "profile", "completions.write"]
+redirect_port = 43127
+device_authorization_url = "https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as/device_authorization"
+```
+
+- `model`: a model name that the config from step [1a](#1a-workspace) routes to your model provider. If Codex does not know the name, it warns **Model metadata for … not found** and uses generic settings; give it a [model catalog](https://developers.openai.com/codex/enterprise/roll-out-a-gateway#use-a-model-catalog-for-custom-names) for that name.
+- `base_url`: your AIRS AI Gateway address followed by `/v1`. It must start with `https://`. `requires_openai_auth = false` keeps Codex from asking for an OpenAI sign-in.
+- `airs-ai-gateway` is a name you choose: use the same one in `model_provider` and in both table names.
+- `authorization_url`, `token_url`: the issuer from step [2b](#2b-create-the-app), followed by `/authorize` and `/token`.
+- `client_id`: the client ID from step [2b](#2b-create-the-app).
+- `scopes`: `openid profile` are the standard sign-in scopes. `completions.write` must be requested, because PingOne puts only the requested scopes in the token's `scope` claim (step [2c](#2c-allow-the-app-to-request-the-scopes)). PingOne issues the refresh token because of the **Refresh Token** grant (step [2b](#2b-create-the-app)).
+- 🟩 `redirect_port`: the port of the redirect URI from step [2b](#2b-create-the-app).
+- 🟦 `device_authorization_url`: the issuer followed by `/device_authorization`. With `device_authorization_url`, Codex showed a code in our tests; without it, Codex opens the browser. Leave it out if you use only browser sign-in.
+
+</Tab>
+</Tabs>
+
+### 5. Deploy and sign in
+
+#### 5a. Put the settings on users' computers
+
+Codex reads `config.toml` from the user's own folder or from a machine-wide location. Users can write their own; for many users, deliver it with your device management (MDM) or configuration management tool.
+
+| System | Per user | Machine-wide |
+|---|---|---|
+| macOS | `~/.codex/config.toml` | `/etc/codex/config.toml` |
+| Linux and WSL | `~/.codex/config.toml` | `/etc/codex/config.toml` |
+| Windows | `%USERPROFILE%\.codex\config.toml` | `%ProgramData%\OpenAI\Codex\config.toml` |
+
+- Settings in the user's own file override the machine-wide ones. To enforce settings, use `requirements.toml` or a macOS MDM profile: see [Managed configuration](https://developers.openai.com/codex/enterprise/managed-configuration).
+- A `.codex/config.toml` inside a project cannot change the provider or sign-in settings.
+
+#### 5b. Sign in from Codex
+
+Start `codex`. Codex asks for the sign-in when it starts, before the first message.
+
+<div style={{borderLeft: "4px solid rgb(34,150,70)", background: "rgba(34,150,70,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="🟩 Browser sign-in">
+
+**Standard: Codex runs on your computer**
+
+1. Codex opens your identity provider's sign-in page in the browser. Sign in.
+2. The browser shows **Sign-in complete. You may close this window.** Codex shows its prompt.
+
+**Alternatives: Codex runs on another machine that you reach over SSH**
+
+There Codex cannot open a browser on your computer. It prints **Authorize the model provider by opening this URL**, the sign-in address, and **Browser launch failed; open the URL above manually.** You sign in with the browser on your computer, and the sign-in then has to reach Codex on the other machine. Choose one of these:
+
+*Alternative 1: forward the port (set up before you start Codex)*
+
+1. On your computer, connect to the other machine with <br/>`ssh -L 43127:127.0.0.1:43127 user@remote` <br/>This forwards port 43127 on your computer to the same port on the other machine. Use the `redirect_port` from step [4](#4-write-codexs-sign-in-settings).
+
+   <Note>
+   **Note:** with Microsoft Entra ID, step [4](#4-write-codexs-sign-in-settings) sets no `redirect_port`, so Codex picks a random port at each sign-in and you could not know which one to forward. Add this line to the `[model_providers.airs-ai-gateway.gateway_oauth]` section of the `config.toml` from step [4](#4-write-codexs-sign-in-settings), under `client_id`: <br/>`redirect_port = 43127` <br/>Entra accepts any port for `127.0.0.1`, so you do not change the app in Entra.
+   </Note>
+
+2. In that SSH session, start `codex`.
+3. Copy the sign-in address Codex prints, open it in the browser on your computer and sign in. The browser shows **Sign-in complete** and Codex shows its prompt.
+
+*Alternative 2: hand the sign-in to Codex yourself (no setup)*
+
+1. In your SSH session on the other machine, start `codex`. Copy the sign-in address it prints, open it in the browser on your computer and sign in.
+2. The browser ends on a page that does not load, such as **This site can't be reached**. Copy that page's full address from the browser's address bar. It starts with `http://127.0.0.1:` and contains `/callback?` and `code=`.
+3. Leave Codex running: it is the program waiting at that address. If you quit Codex, `curl` fails with **Could not connect to server**, and a new Codex rejects the address with **OAuth callback state did not match**, because each Codex start begins a new sign-in. On your computer, open a second terminal window and connect to the same machine again: <br/>`ssh user@remote`
+4. In that second terminal window, not in Codex, type `curl "`, paste the address, type `"` and press Enter, for example: <br/>`curl "http://127.0.0.1:43127/callback?state=…&code=…"` <br/>Keep the quotes: without them the shell cuts the address at `&`. The command prints **Sign-in complete. You may close this window.** and Codex, in the first window, shows its prompt. Do this within a few minutes: the code in the address expires. Pasting the address into Codex's message box does not work: Codex treats it as a message.
+
+*Alternative 3: use device sign-in*, below, if your identity provider supports it. It needs neither of the above.
+
+</Accordion>
+
+</div>
+
+<div style={{borderLeft: "4px solid rgb(20,110,230)", background: "rgba(20,110,230,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="🟦 Device sign-in">
+
+1. Codex shows **Sign in to your gateway**, an address and a one-time code.
+2. Open the address in a browser on any device, enter the code and sign in. Microsoft Entra ID asks you to confirm the app: click **Continue**. PingOne asks for consent: click **Approve**.
+3. Codex shows its prompt. The code expires after a few minutes (10 by default); if it does, start Codex again.
+
+</Accordion>
+
+</div>
+
+Then send a message: Codex answers. Run `/status`: it shows the provider and the model. When the refresh token runs out, Codex asks for the sign-in again.
+
+The steps in this article were tested with the Codex CLI. The Codex desktop app shows a gateway sign-in prompt when it starts, and uses the same settings.
+
+#### 5c. Check the AIRS AI Gateway logs
+
+Confirm the request shows the user's email:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Observability → Logs**
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| Strata Cloud Manager refuses the JWKS URL:  `not in your organisation's allowed hosts` | **Internal Egress Allowlist**  is on and does not list the JWKS URL's host. Add it (step  [3a](#3a-jwt-authentication) ) |
+| Tokens are still rejected two minutes after you changed the JWKS URL | Reopen  **JWT Authentication**  (step  [3a](#3a-jwt-authentication) ). If the JWKS URL is not the one you entered, the save did not apply: save again |
+| Hybrid gateway: 403  `User is not a member of the resolved workspace`  (error code 033) | The gateway requires workspace membership and the user is not synced into the workspace. Set  `JWT_JIT_USER_ACCESS: "ON"`  in the gateway's  **values.yaml**  (step  [3a](#3a-jwt-authentication) ) |
+| Mode B: 403 asking for  `completions.write`  or another scope | The hybrid gateway lacks  `JWT_LOCAL_AUTH_DEFAULT_SCOPES`  (step  [3c](#3c-hybrid-gateway-settings-mode-b) ) |
+| Sign-in works through one gateway but tokens are rejected by a hybrid gateway | That gateway has its own JWT settings that override the organisation's (step  [3a](#3a-jwt-authentication) ). Correct them, or turn the override off |
+| Codex shows its regular sign-in choices instead of  **Sign in to your gateway** | Codex did not load the settings: the file is not in a location from step  [5a](#5a-put-the-settings-on-users-computers) ,  `model`  and  `model_provider`  sit below a line in square brackets, or  `requires_openai_auth`  is  `true` . Run  `/debug-config`  to see which files Codex read |
+| **Gateway sign-in failed; check the gateway configuration and credential store** , right after the identity provider accepted the sign-in | On Linux: no desktop keyring is running. See  [What this article does not cover](#what-this-article-does-not-cover) |
+| 🟩 Sign-in page says the redirect address is not registered or does not match | The redirect URI in step  [2](#2-configure-your-identity-provider)  is missing or differs: path  `/callback` , and except on Entra ID, the port set as  `redirect_port`  in step  [4](#4-write-codexs-sign-in-settings) |
+| 🟦 Device sign-in: Codex shows  **Device authorization expired; start sign-in again** | The code was not entered within its time limit. Start Codex again and enter the new code |
+| Codex warns  **Model metadata for … not found** | Codex does not know the model name in step  [4](#4-write-codexs-sign-in-settings) . Requests still work; give Codex a model catalog for the name |
+| AIRS AI Gateway 401  `Jwt issuer is not configured` | The JWKS URL in step  [3a](#3a-jwt-authentication)  belongs to another identity provider or app than the one that issued the token |
+| AIRS AI Gateway 401 | `portkey_workspace`  missing or wrong, or on a SaaS gateway  `portkey_oid`  missing or wrong, or the JWKS URL does not belong to the app or authorization server that issued the token. Check your provider's section below for more causes |
+| AIRS AI Gateway 401  `No matching key found for kid`  right after changing the JWKS URL | The gateway is still using the previous identity provider's keys. Wait a minute and retry |
+| AIRS AI Gateway 403 | `scopes`  claim (PingOne:  `scope` ) missing or does not contain  `completions.write`  (step  [2](#2-configure-your-identity-provider) ) |
+| AIRS AI Gateway 400 asking for  `x-portkey-config` | The workspace has no  **User API Key Configuration**  (step  [1a](#1a-workspace) ) |
+
+<Tabs>
+<Tab title="Idira">
+
+| Symptom | Cause |
+|---|---|
+| Sign-in:  `access_denied` , "You don't have permission to access this application" | User not in the app's  **Permissions**  (step  [2f](#2f-assign-the-user-groups-to-the-app) ), or the app's  **Policy**  (authentication rules or Access Orchestration) refuses the device, browser or network the user signs in from. Check  **Web Apps → \<app\> → Policy** |
+| Sign-in error mentioning the redirect URI, or  `invalid redirect` | The redirect URI in step  [2b](#2b-trust)  does not match exactly. Its port must be the  `redirect_port`  in step  [4](#4-write-codexs-sign-in-settings) |
+| Users have to sign in again at every token expiry | Refresh tokens are not issued: check  **Issue refresh tokens**  (step  [2c](#2c-tokens) ) |
+| Token renewal fails with  `invalid_client` | The Idira tenant refuses refresh requests without a client secret for this app. Contact Idira support to allow them for the app (public client) |
+
+</Tab>
+<Tab title="Microsoft Entra ID">
+
+| Symptom | Cause |
+|---|---|
+| Sign-in error  `AADSTS50011`  (reply URL does not match) | Redirect URI missing or misspelled in the manifest (step  [2b](#2b-edit-the-app-manifest) ) |
+| Sign-in error  `AADSTS50105`  (user not assigned) | User not in an assigned group (step  [2d](#2d-assign-the-user-groups-to-the-app) ) |
+| Sign-in asks for administrator approval, or  `AADSTS65001` | Admin consent not granted (step  [2c](#2c-add-the-api-permission) ) |
+| Sign-in error  `AADSTS50146`  or  `AADSTS501461` | `acceptMappedClaims`  not set, or the scopes in step  [4](#4-write-codexs-sign-in-settings)  do not use the  `api://<client ID>`  address (steps  [2b](#2b-edit-the-app-manifest) ,  [2c](#2c-add-the-api-permission) ) |
+| Sign-in error  `AADSTS7000218`  (client secret required) | 🟩 Browser sign-in: redirect URI added under  **Web**  instead of  `publicClient` . 🟦 Device sign-in:  `isFallbackPublicClient`  is not  `true`  (step  [2b](#2b-edit-the-app-manifest) ) |
+| Users have to sign in again at every token expiry | `offline_access`  missing from the scopes (step  [4](#4-write-codexs-sign-in-settings) ) |
+| AIRS AI Gateway 401  `JWT verification failed: fetch failed` | The gateway cannot download the keys from the JWKS URL. Replace  `login.microsoftonline.com`  with  `login.windows.net`  in the JWKS URL (step  [3a](#3a-jwt-authentication) ), and if  **Internal Egress Allowlist**  is on, add  `login.windows.net`  to it there: it serves the same keys, and some networks allow one name but not the other. Otherwise check the URL for typos and the gateway's outbound HTTPS access |
+| 🟦 Device sign-in:  `AADSTS53003`  (blocked by Conditional Access) | A Conditional Access policy blocks device code flow. Exclude this app or its users from that policy, or use browser sign-in |
+| AIRS AI Gateway 401 | Token is a Microsoft Graph token ( `api://`  scope missing in step  [4](#4-write-codexs-sign-in-settings) ), or a version 1 token (issuer  `https://sts.windows.net/…` : set  `requestedAccessTokenVersion`  in step  [2b](#2b-edit-the-app-manifest) ) |
+
+</Tab>
+<Tab title="Okta">
+
+| Symptom | Cause |
+|---|---|
+| Okta error page mentioning  `redirect_uri` | The sign-in redirect URI in step  [2b](#2b-create-the-app-integration)  does not match exactly. Its port must be the  `redirect_port`  in step  [4](#4-write-codexs-sign-in-settings) |
+| Okta  `invalid_scope` , "One or more scopes are not configured for the authorization server resource" | The  `scopes`  in step  [4](#4-write-codexs-sign-in-settings)  include one the authorization server does not define, such as  `completions.write` . Use  `openid profile` : the claim from step  [2d](#2d-add-the-claims-the-airs-ai-gateway-reads)  adds  `completions.write` |
+| Okta  `access_denied`  or  `no_matching_policy` | User not assigned to the app, or no access policy rule allows it (step  [2e](#2e-allow-the-app-to-get-tokens) ) |
+| Users have to sign in again at every token expiry | No refresh token: check the  **Refresh Token**  grant (step  [2b](#2b-create-the-app-integration) ) and that the access policy rule allows  `offline_access`  (step  [2e](#2e-allow-the-app-to-get-tokens) ) |
+| 🟦 Device sign-in:  `unauthorized_client` | **Device Authorization**  is not checked on the app (step  [2b](#2b-create-the-app-integration) ) |
+| 🟦 Device sign-in:  `access_denied` ,  `Policy evaluation failed` | The access policy rule does not allow  **Device Authorization**  (step  [2e](#2e-allow-the-app-to-get-tokens) ) |
+| AIRS AI Gateway 401 | JWKS URL is for a different authorization server than the one issuing the token (step  [2a](#2a-choose-the-authorization-server) ) |
+
+</Tab>
+<Tab title="PingOne">
+
+| Symptom | Cause |
+|---|---|
+| PingOne error page mentioning  `redirect_uri` | The redirect URI in step  [2b](#2b-create-the-app)  does not match exactly. Its port must be the  `redirect_port`  in step  [4](#4-write-codexs-sign-in-settings) |
+| PingOne refuses the sign-in for some users | User is not in a group selected in step  [2d](#2d-assign-the-user-groups-to-the-app) |
+| PingOne error mentioning  `invalid_scope` | `completions.write`  is missing on the resource (step  [2a](#2a-create-the-resource-with-the-claims-and-scope) ) or not allowed for the app (step  [2c](#2c-allow-the-app-to-request-the-scopes) ) |
+| Users have to sign in again at every token expiry | No refresh token: check the  **Refresh Token**  grant (step  [2b](#2b-create-the-app) ) |
+| 🟦 Device sign-in:  `unauthorized_client` | **Device Authorization**  is not checked on the app (step  [2b](#2b-create-the-app) ) |
+| AIRS AI Gateway 401 | JWKS URL is from another PingOne environment or region (step  [2b](#2b-create-the-app) ) |
+| AIRS AI Gateway 403 | The sign-in settings do not request  `completions.write`  (step  [4](#4-write-codexs-sign-in-settings) ), or it is not allowed for the app (step  [2c](#2c-allow-the-app-to-request-the-scopes) ) |
+
+</Tab>
+</Tabs>
+
+Failed token validations are recorded in the AIRS AI Gateway audit logs. Background on the claims: *JWT Authentication* in the Prisma AIRS AI Gateway documentation.
