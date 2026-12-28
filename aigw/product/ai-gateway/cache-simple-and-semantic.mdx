@@ -1,18 +1,13 @@
 ---
-title: "Cache (Simple & Semantic)"
+title: "Cache"
 description: Speed up requests and reduce costs by caching LLM responses.
 ---
 
-<Info>
-  **Semantic** caching requires a vector database.
-</Info>
+<Warning>
+  **Semantic cache is no longer supported.** `"mode": "semantic"` is still accepted for backward compatibility, but it now behaves exactly like `"mode": "simple"` (exact-match only, no vector database). Use `"mode": "simple"` in new configs.
+</Warning>
 
-Cache LLM responses to serve requests up to **20x faster** and cheaper.
-
-| Mode         | How it Works                          | Best For                         | Supported Routes                      |
-| ------------ | ------------------------------------- | -------------------------------- | ------------------------------------- |
-| **Simple**   | Exact match on input                  | Repeated identical prompts       | All models including image generation |
-| **Semantic** | Matches semantically similar requests | Denoising variations in phrasing | `/chat/completions`, `/completions`   |
+Cache LLM responses to serve requests up to **20x faster** and cheaper. The AI Gateway caches on an **exact match** of the request and works with all models, including image generation.
 
 ## Enable Cache
 
@@ -24,12 +19,8 @@ Add `cache` to your [config object](/aigw/api-reference/inference-api/config-obj
 { "cache": { "mode": "simple" } }
 ```
 
-```json Semantic Cache
-{ "cache": { "mode": "semantic" } }
-```
-
 ```json With TTL (60 seconds)
-{ "cache": { "mode": "semantic", "max_age": 60 } }
+{ "cache": { "mode": "simple", "max_age": 60 } }
 ```
 
 </CodeGroup>
@@ -56,130 +47,12 @@ Returns the cached response when the **exact same request** is sent again.
 - The cached entry has expired
 - `x-portkey-cache-force-refresh: true` is set on the request
 
-## Semantic Cache
-
-Matches requests with **similar meaning** using cosine similarity, not just identical text. Learn more →
-
-<Info>
-  Semantic cache is a superset of simple cache. The Prisma AIRS AI Gateway checks for an exact
-  match first and only runs semantic search on a miss.
-</Info>
-
-<Note>
-  Semantic cache works with requests under 8,191 tokens and ≤4 messages.
-</Note>
-
-**Hit when all of these are true (after a simple-cache miss):**
-
-- User text has **similar meaning** to a cached request — cosine similarity above the threshold (default `0.95`)
-- `model`, `temperature`, `max_tokens`, and any other body parameter **match exactly**
-- `x-portkey-metadata` matches exactly (if used)
-- The **system prompt is ignored** — changing it does not affect cache hits
-- At least one `user` message must be present
-
-**Example — same model, different wording → semantic hit:**
-
-```json
-// First request (cached)
-{
-  "model": "gpt-4o",
-  "messages": [{ "role": "user", "content": "Who is the US president?" }]
-}
-
-// Second request — SEMANTIC HIT
-{
-  "model": "gpt-4o",
-  "messages": [{ "role": "user", "content": "Tell me who is the president of the US." }]
-}
-```
-
-### Set up semantic caching (self-hosted)
-
-To enable semantic caching on a self-hosted AI Gateway, configure the embedding provider and a vector database.
-
-<Steps>
-  <Step title="Configure the embedding provider">
-    Set the following environment variables in your gateway environment for generating vector embeddings:
-
-    ```bash
-    SEMANTIC_CACHE_EMBEDDING_PROVIDER=openai   # supported: openai, azure-openai, google, vertex-ai
-    SEMANTIC_CACHE_EMBEDDINGS_URL=https://api.openai.com/v1/embeddings
-    SEMANTIC_CACHE_EMBEDDING_MODEL=text-embedding-3-small
-    SEMANTIC_CACHE_EMBEDDING_API_KEY=<openai-api-key>
-    SEMANTIC_CACHE_SIMILARITY_THRESHOLD=0.95
-    SEMANTIC_CACHE_EMBEDDING_DIMENSIONS=1536
-    ```
-
-    `SEMANTIC_CACHE_EMBEDDING_PROVIDER` accepts `openai`, `azure-openai`, `google` (Gemini embeddings), or `vertex-ai` (Vertex AI embeddings). Set `SEMANTIC_CACHE_EMBEDDINGS_URL`, `SEMANTIC_CACHE_EMBEDDING_MODEL`, and `SEMANTIC_CACHE_EMBEDDING_DIMENSIONS` to match the chosen provider's embedding model.
-
-    For **Azure OpenAI**, set the variables as follows:
-
-    ```bash
-    SEMANTIC_CACHE_EMBEDDING_PROVIDER=azure-openai
-    SEMANTIC_CACHE_EMBEDDINGS_URL=https://YOUR-RESOURCE-NAME.openai.azure.com/openai/v1/embeddings
-    SEMANTIC_CACHE_EMBEDDING_MODEL=text-embedding-3-small
-    SEMANTIC_CACHE_EMBEDDING_API_KEY=<azure-openai-api-key>
-    SEMANTIC_CACHE_SIMILARITY_THRESHOLD=0.95
-    SEMANTIC_CACHE_EMBEDDING_DIMENSIONS=1536
-    ```
-
-    `SEMANTIC_CACHE_EMBEDDING_MODEL` must match your Azure deployment name. `SEMANTIC_CACHE_EMBEDDING_API_KEY` must be a plain Azure OpenAI API key; Managed Identity / Entra ID token auth is not supported for this call.
-
-  </Step>
-  <Step title="Configure the vector database">
-    Set the following environment variables in your gateway environment to connect to your vector store (Milvus or Pinecone):
-
-    ```bash
-    VECTOR_STORE=milvus # supported values: milvus, pinecone
-    VECTOR_STORE_ADDRESS=<your-vector-store-address>
-    VECTOR_STORE_COLLECTION_NAME=<your-collection-name>
-    VECTOR_STORE_API_KEY=<your-vector-db-api-key>
-    ```
-
-    **Milvus**
-
-    Create a collection whose **name matches** `SEMANTIC_CACHE_EMBEDDING_MODEL` (for example, `text-embedding-3-small` when using that model). The collection must define these fields:
-
-    | Field | Type |
-    |-------|------|
-    | `id` | `Varchar` |
-    | `values` | `FloatVector` with dimension **1536** (must match `SEMANTIC_CACHE_EMBEDDING_DIMENSIONS`) |
-    | `metadata` | `JSON` |
-
-    If you change the embedding model or dimension, update the collection schema and `SEMANTIC_CACHE_EMBEDDING_DIMENSIONS` so the vector field size stays aligned.
-
-    **Pinecone**
-
-    - **`VECTOR_STORE_COLLECTION_NAME`** — Omit this; it is not used for Pinecone.
-    - **`VECTOR_STORE_ADDRESS`** — Set to your **Pinecone index name** (not a generic host string).
-    - **`SEMANTIC_CACHE_EMBEDDING_DIMENSIONS`** — Must match the **dimension** configured on the index (same as your embedding vectors).
-    - In the Pinecone console, create or use an index with **cosine** as the similarity metric so it matches the AI Gateway's semantic cache behaviour.
-
-  </Step>
-  <Step title="Enable semantic caching per request">
-    Set the cache mode to `semantic` in your [config object](/aigw/api-reference/inference-api/config-object#cache-object-details) for each LLM request:
-
-    ```json
-    { "cache": { "mode": "semantic" } }
-    ```
-
-  </Step>
-</Steps>
-
-<Warning>
-  **Limitations:** -   Embedding generation supports OpenAI, Azure OpenAI, Google (Gemini), and
-  Vertex AI embedding providers. - The LLM model used for generating responses
-  must be OpenAI-compatible. - Each request must include at least one `user`
-  message along with system messages. Requests with only system messages are
-  dropped.
-</Warning>
-
 ## Cache TTL
 
 Set expiration with `max_age` (in seconds):
 
 ```json
-{ "cache": { "mode": "semantic", "max_age": 60 } }
+{ "cache": { "mode": "simple", "max_age": 60 } }
 ```
 
 | Setting | Value                       |
@@ -226,8 +99,7 @@ curl https://aigw.portkey.ai/v1/chat/completions \
 </CodeGroup>
 
 <Info>
-  - Requires cache config to be passed - For semantic hits, refreshes ALL
-  matching entries
+  Requires cache config to be passed.
 </Info>
 
 ## Cache Namespace
@@ -255,7 +127,7 @@ Set cache at top-level or per-target:
 
 ```json Top-Level (all targets)
 {
-  "cache": { "mode": "semantic", "max_age": 60 },
+  "cache": { "mode": "simple", "max_age": 60 },
   "strategy": { "mode": "fallback" },
   "targets": [
     { "override_params": { "model": "@openai-prod/gpt-4o" } },
@@ -280,7 +152,7 @@ Set cache at top-level or per-target:
       "override_params": {
         "model": "@anthropic-prod/claude-3-5-sonnet-20241022"
       },
-      "cache": { "mode": "semantic", "max_age": 100 }
+      "cache": { "mode": "simple", "max_age": 100 }
     }
   ]
 }
@@ -303,4 +175,4 @@ Set cache at top-level or per-target:
 - Latency savings
 - Cost savings
 
-**Logs** → Status column shows: `Cache Hit`, `Cache Semantic Hit`, `Cache Miss`, `Cache Refreshed`, or `Cache Disabled`. [Learn more →](/aigw/product/observability/logs)
+**Logs** → Status column shows: `Cache Hit`, `Cache Miss`, `Cache Refreshed`, or `Cache Disabled`. [Learn more →](/aigw/product/observability/logs)
