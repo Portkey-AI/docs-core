@@ -1,0 +1,357 @@
+---
+title: "Caching"
+description: Reduce latency and cost with Portkey's gateway response cache and provider prompt caching.
+---
+
+Portkey supports two kinds of caching. They work at different layers and can be used together.
+
+| Type | Where it runs | What is cached | Enabled with |
+| ---- | ------------- | -------------- | ------------ |
+| [**Gateway response cache**](#gateway-response-cache) | Portkey | The full LLM response for an identical request | `cache` in the [config](/product/ai-gateway/configs) |
+| [**Provider prompt caching**](#provider-prompt-caching) | The LLM provider | The processed prompt prefix, reused across requests | Provider-specific parameters, forwarded by Portkey |
+
+**Choose based on what repeats:**
+
+- **Identical requests** (FAQ bots, repeated lookups, retries from many users) — use the gateway response cache. A hit skips the provider call entirely.
+- **Same large prefix, different questions** (long system prompts, documents, tool definitions, multi-turn agents) — use provider prompt caching. The provider still generates a fresh response, but bills the cached prefix at a discount and responds faster.
+
+---
+
+## Gateway response cache
+
+Portkey stores the response for a request and serves it when the **exact same request** is sent again. No call is made to the provider on a hit.
+
+<Info>
+  Gateway response caching is available on all plans. For the full reference, see [Cache](/product/ai-gateway/cache-simple-and-semantic).
+</Info>
+
+### Enable
+
+Add `cache` to the [config object](/api-reference/config-object#cache-object-details):
+
+```json
+{ "cache": { "mode": "simple", "max_age": 3600 } }
+```
+
+Attach the config to a request with the `x-portkey-config` header or the SDK `config` parameter.
+
+<Note>
+  Caching does not work when the `x-portkey-debug: "false"` header is sent.
+</Note>
+
+### What counts as a match
+
+A request is a hit when all of these match a stored entry:
+
+- Full request body — `messages` or `prompt`, `model`, `temperature`, `max_tokens`, and every other parameter
+- Cache partition — match the `x-portkey-cache-namespace` value if set; otherwise, match the request headers, including `x-portkey-metadata` if set
+- The entry is within its TTL
+
+Any change to the body, even one character, is a miss. Streaming responses are cached as well. A stream that fails partway is never stored.
+
+Only successful (`200`) responses are written to the cache.
+
+### TTL
+
+Set expiration with `max_age` in seconds.
+
+| Setting | Value |
+| ------- | ----- |
+| Minimum | 60 seconds |
+| Maximum | 90 days (7,776,000 seconds) |
+| Default | 7 days (604,800 seconds) |
+
+<Note>
+  A `max_age` below 60 seconds is not raised to 60. It falls back to the 7-day default.
+</Note>
+
+`max_age` can also be set per request with the standard `Cache-Control: max-age=<seconds>` header. A `max_age` in the config takes precedence over the header.
+
+Admins can set an organization-wide default TTL under **Admin Settings** → **Organization Properties** → **Cache Settings**. See [Organization-level TTL](/product/ai-gateway/cache-simple-and-semantic#organization-level-ttl) for precedence rules.
+
+### Control cache behavior per request
+
+| Control | How | Effect |
+| ------- | --- | ------ |
+| Force refresh | `x-portkey-cache-force-refresh: true` | Skips the cached entry, calls the provider, and stores the new response. Requires cache config on the request. |
+| Namespace | `x-portkey-cache-namespace: <string>` | Partitions the cache by your string instead of all request headers. Use for per-user caching or higher hit ratios. |
+
+The SDK examples assume a default config enables caching. If there is no cache-enabled default, pass your cache config ID as `config="pc-cache-xxx"` in Python's `with_options` or as `config: "pc-cache-xxx"` in Node's request options.
+
+<CodeGroup>
+
+```python Python
+response = portkey.with_options(
+    cache_force_refresh=True,
+    cache_namespace="user-123"
+).chat.completions.create(
+    messages=[{"role": "user", "content": "Hello!"}],
+    model="@openai-prod/gpt-4o"
+)
+```
+
+```javascript Node
+const response = await portkey.chat.completions.create({
+    messages: [{ role: "user", content: "Hello" }],
+    model: "@openai-prod/gpt-4o"
+}, {
+    cacheForceRefresh: true,
+    cacheNamespace: "user-123"
+})
+```
+
+```sh cURL
+curl https://api.portkey.ai/v1/chat/completions \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-config: pc-cache-xxx" \
+  -H "x-portkey-cache-force-refresh: true" \
+  -H "x-portkey-cache-namespace: user-123" \
+  -d '{"model": "@openai-prod/gpt-4o", "messages": [{"role": "user", "content": "Hello!"}]}'
+```
+
+</CodeGroup>
+
+### Cache with fallbacks and load balancing
+
+Set `cache` at the top level to apply to all targets, or on a single target. A target-level `cache` takes precedence.
+
+```json
+{
+    "strategy": { "mode": "fallback" },
+    "targets": [
+        {
+            "override_params": { "model": "@openai-prod/gpt-4o" },
+            "cache": { "mode": "simple", "max_age": 200 }
+        },
+        { "override_params": { "model": "@anthropic-prod/claude-sonnet-4-5" } }
+    ]
+}
+```
+
+### Verify cache status
+
+- **Logs** — the status column shows `Cache Hit`, `Cache Miss`, `Cache Refreshed`, or `Cache Disabled`.
+- **Response header** — [`x-portkey-cache-status`](/api-reference/inference-api/response-schema) returns `HIT`, `MISS`, `REFRESH`, or `DISABLED`.
+- **Analytics** → **Cache** tab — hit rate, latency savings, and cost savings.
+
+See [Logs](/product/observability/logs) and [Analytics](/product/observability/analytics).
+
+---
+
+## Provider prompt caching
+
+Providers can reuse the processed prefix of a prompt across requests. The response is still generated fresh for every request. Only the input side is cheaper and faster.
+
+Portkey forwards each provider's prompt caching parameters, tracks cached token usage in [logs](/product/observability/logs), and applies the correct cache pricing to cost calculations.
+
+| Provider | How caching is triggered | Cached prefix lifetime | Portkey docs |
+| -------- | ------------------------ | ---------------------- | ------------ |
+| [OpenAI](#openai) | Automatic | Provider-managed | [OpenAI prompt caching](/integrations/llms/openai/prompt-caching-openai) |
+| [Azure OpenAI](#azure-openai) | Automatic | Provider-managed | [Azure OpenAI](/integrations/llms/azure-openai/azure-openai) |
+| [Anthropic](#anthropic) | `cache_control` markers, or `auto_caching` in config | 5 minutes (default) or 1 hour | [Anthropic prompt caching](/integrations/llms/anthropic/prompt-caching) |
+| [Amazon Bedrock](#amazon-bedrock) | `cache_control` markers (sent to Bedrock as `cachePoint`) | 5 minutes, or 1 hour on select models | [Bedrock prompt caching](/integrations/llms/bedrock/prompt-caching) |
+| [Google Vertex AI](#google-vertex-ai) | `cachedContents` + `cached_content` (Gemini); `cache_control` (Claude) | Set with `ttl` when creating the cache (Gemini) | [Vertex AI](/integrations/llms/vertex-ai#explicit-context-caching) |
+| [Google Gemini](#google-gemini) | Automatic, or `cached_content` | Provider-managed | [Gemini](/integrations/llms/gemini) |
+
+### OpenAI
+
+Caching is automatic for supported models. No code change is required, and there is no extra charge for cache writes. Cached input tokens are billed at a discount.
+
+**How it behaves:**
+
+- The prompt must be at least **1,024 tokens**. Shorter prompts are never cached, and `cached_tokens` is `0`.
+- Only an identical **prefix** is reused. Put static content (instructions, examples, tool definitions) first and variable content last.
+- Messages, images (with the same `detail` setting), `tools`, and structured output schemas all count toward the cacheable prefix.
+- Cached prefixes are not shared across organizations.
+- Cache hits are reported in `usage.prompt_tokens_details.cached_tokens` on Chat Completions, and in `usage.input_tokens_details.cached_tokens` on the Responses API.
+
+**Optional parameters** are forwarded to OpenAI as-is on `/chat/completions` and `/responses`:
+
+| Parameter | Purpose |
+| --------- | ------- |
+| `prompt_cache_key` | Groups requests that share a prefix to improve hit rates |
+| `prompt_cache_retention` | Sets the cache retention policy |
+
+```python Python
+response = portkey.chat.completions.create(
+    model="@openai-prod/gpt-4o",
+    messages=[
+        {"role": "system", "content": LONG_STATIC_INSTRUCTIONS},
+        {"role": "user", "content": "What is our refund policy?"}
+    ],
+    prompt_cache_key="support-bot-v1"
+)
+
+print(response.usage.prompt_tokens_details.cached_tokens)
+```
+
+**Provider docs:** [OpenAI — Prompt caching](https://platform.openai.com/docs/guides/prompt-caching)
+
+### Azure OpenAI
+
+Azure OpenAI applies automatic prompt caching to supported models, with the same prefix-based behavior as OpenAI. `prompt_cache_key` and `prompt_cache_retention` are forwarded on `/chat/completions`.
+
+**Provider docs:** [Azure OpenAI — Prompt caching](https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/prompt-caching)
+
+### Anthropic
+
+Anthropic caching is opt-in. Mark the content to cache with `cache_control` on system blocks, message content blocks, or tool definitions. Everything up to and including the marked block is cached.
+
+```json
+{
+    "type": "text",
+    "text": "<LONG_DOCUMENT>",
+    "cache_control": { "type": "ephemeral" }
+}
+```
+
+**How it behaves:**
+
+- **Breakpoints** — up to 4 `cache_control` markers per request.
+- **Minimum length** — the cached prefix must meet the model's minimum token count (for example, 1,024 tokens for Claude 3.5 Sonnet and Claude 3 Opus, 2,048 for Claude 3 Haiku). Shorter prefixes are processed normally and not cached.
+- **TTL** — 5 minutes by default, refreshed each time the cached content is read. Add `"ttl": "1h"` for a 1-hour lifetime.
+- **Mixed TTLs** — 1-hour entries must appear before 5-minute entries in the same request.
+- **Exact prefix** — any change before a breakpoint is a cache miss for that breakpoint.
+
+| TTL | Cache write cost | Cache read cost |
+| --- | ---------------- | --------------- |
+| `5m` (default) | 1.25x base input price | 0.1x base input price |
+| `1h` | 2x base input price | 0.1x base input price |
+
+```json
+{ "cache_control": { "type": "ephemeral", "ttl": "1h" } }
+```
+
+**Automatic caching.** To cache without marking individual blocks, set `auto_caching` in the [config](/product/ai-gateway/configs):
+
+```json
+{
+    "provider": "@anthropic-provider",
+    "auto_caching": true
+}
+```
+
+The gateway adds a top-level `cache_control: { "type": "ephemeral" }` unless the request already sets one at the top level. It does not skip requests with block-level markers: adding the automatic marker can cause a 400 if the request already uses four breakpoints or the last block specifies a different TTL. See [Clients that send their own cache markers](/integrations/llms/anthropic/prompt-caching#clients-that-send-their-own-cache-markers) before combining them. `auto_caching` is inherited by nested targets and can be overridden per target.
+
+It applies to Claude models on Anthropic, Google Vertex AI, Azure AI Foundry, and Claude Platform on AWS for `/chat/completions`, `/messages`, and `/v1/responses` requests that Portkey converts before sending them to Claude. The gateway does not inject `cache_control` when `x-portkey-beta: use-responses-api-2026-07-30` selects the native Responses route. It also applies to `/messages` on Amazon Bedrock (InvokeModel) and Bedrock Mantle (`anthropic.*` models only). Bedrock Converse is not covered.
+
+**Works on these routes:** `/chat/completions` (OpenAI-compatible), [`/messages`](/product/ai-gateway/messages-api#prompt-caching), and [`/responses`](/product/ai-gateway/responses-api#prompt-caching). On the `/messages` route, `cache_control` is stripped when the request is routed to a non-Anthropic provider through an adapter.
+
+**Provider docs:** [Anthropic — Prompt caching](https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching)
+
+### Amazon Bedrock
+
+Use the same `cache_control` syntax as Anthropic. Portkey converts each marker to a Bedrock `cachePoint` (with the `ttl` if set).
+
+**How it behaves:**
+
+- **Checkpoints** — up to 4 per request. Content before a checkpoint must be identical across requests to hit.
+- **Cacheable fields** — `system`, `messages`, and `tools` for Claude models. Amazon Nova models cache `system` and `messages` only.
+- **Minimum length** — varies by model, from 1,000 to 4,096 tokens.
+- **TTL** — 5 minutes by default. `"ttl": "1h"` is supported on Claude Opus 4.5, Claude Sonnet 4.5, and Claude Haiku 4.5.
+- **Amazon Nova** — also supports automatic caching for text prompts without any `cache_control`, up to 20K tokens.
+
+See the [model table](/integrations/llms/bedrock/prompt-caching#supported-models-and-limits) for per-model limits.
+
+```json
+{
+    "type": "text",
+    "text": "<LONG_DOCUMENT>",
+    "cache_control": { "type": "ephemeral" }
+}
+```
+
+**Provider docs:** [AWS — Prompt caching for faster model inference](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html)
+
+### Google Vertex AI
+
+**Gemini models — explicit context caching.** Create a cache once with the Vertex AI `cachedContents` endpoint, then reference it on each request with `cached_content`.
+
+```json
+{
+    "model": "@my-vertex-ai-provider/<MODEL_USED_TO_CREATE_CACHE>",
+    "cached_content": "my-cache-display-name",
+    "messages": [{"role": "user", "content": "Answer using the cached context."}]
+}
+```
+
+**How it behaves:**
+
+- The cached content must be at least **1,024 tokens**.
+- Set the lifetime with the `ttl` parameter when creating the cache.
+- The model and region on the inference request must match those used to create the cache.
+- Cached tokens are reported in `usage.prompt_tokens_details.cached_tokens`.
+
+See [Explicit context caching](/integrations/llms/vertex-ai#explicit-context-caching) for the full create-and-use walkthrough.
+
+**Claude models on Vertex AI.** Use `cache_control` and `auto_caching` exactly as described for [Anthropic](#anthropic).
+
+**Provider docs:** [Vertex AI — Context caching overview](https://cloud.google.com/vertex-ai/generative-ai/docs/context-cache/context-cache-overview) · [Create a context cache](https://cloud.google.com/vertex-ai/generative-ai/docs/context-cache/context-cache-create)
+
+### Google Gemini
+
+Gemini models can reuse repeated prompt prefixes automatically (implicit caching). To cache a specific large context explicitly, create a cache with the Gemini API and pass its name in `cached_content`. Portkey forwards `cached_content` to Gemini and reports cached tokens in `usage.prompt_tokens_details.cached_tokens`.
+
+**Provider docs:** [Gemini API — Context caching](https://ai.google.dev/gemini-api/docs/caching)
+
+### Cached tokens in Portkey logs and cost
+
+Portkey normalizes usage to the OpenAI format. In this format, `prompt_tokens` **includes** cached tokens.
+
+Anthropic and Bedrock responses add two fields:
+
+| Field | Meaning |
+| ----- | ------- |
+| `cache_creation_input_tokens` | Tokens written to the cache for this request |
+| `cache_read_input_tokens` | Tokens read from the cache for this request |
+
+```
+prompt_tokens = inputTokens + cache_read_input_tokens + cache_creation_input_tokens
+```
+
+Where cache reads appear depends on the API and response format:
+
+| API / format | Cache reads | Cache writes |
+| ------------ | ----------- | ------------ |
+| OpenAI and Gemini Chat Completions | `usage.prompt_tokens_details.cached_tokens` | Not reported |
+| OpenAI Responses | `usage.input_tokens_details.cached_tokens` | Not reported |
+| Anthropic Messages API format | `usage.cache_read_input_tokens` | `usage.cache_creation_input_tokens` |
+
+In the Anthropic Messages API format, `usage.input_tokens` **excludes** cached tokens. Add `cache_read_input_tokens` and `cache_creation_input_tokens` to get the total input.
+
+Portkey calculates cost by:
+
+1. Subtracting cached tokens from `prompt_tokens` to get the base input tokens
+2. Applying the standard input rate to base tokens
+3. Applying the discounted cache read rate to cache reads
+4. Applying the cache write rate to cache writes
+
+View per-request cache usage in [Logs](/product/observability/logs). For model-level cache pricing, see [Model Catalog](/product/model-catalog).
+
+---
+
+## Use both together
+
+Gateway response caching and provider prompt caching are independent. A typical setup:
+
+1. Enable the gateway cache for endpoints that receive repeated identical requests.
+2. Mark static prompt content for provider prompt caching so that cache misses still benefit from cheaper, faster input processing.
+
+A gateway cache hit does not call the provider, so no provider cache is read or written for that request.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Cache reference" icon="database" href="/product/ai-gateway/cache-simple-and-semantic">
+    TTL, force refresh, namespaces, and org-level settings
+  </Card>
+  <Card title="Configs" icon="sliders" href="/product/ai-gateway/configs">
+    Attach cache settings and `auto_caching` to requests
+  </Card>
+  <Card title="Anthropic prompt caching" icon="bolt" href="/integrations/llms/anthropic/prompt-caching">
+    Full guide with code samples
+  </Card>
+  <Card title="Bedrock prompt caching" icon="bolt" href="/integrations/llms/bedrock/prompt-caching">
+    Per-model limits and checkpoints
+  </Card>
+</CardGroup>

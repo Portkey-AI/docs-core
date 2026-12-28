@@ -1,0 +1,1152 @@
+---
+title: "Claude Code: Idira, Microsoft Entra ID, Okta or PingOne sign-in with Prisma AIRS AI Gateway"
+description: "Let developers sign in to Claude Code through Prisma AIRS AI Gateway with Idira, Microsoft Entra ID, Okta or PingOne."
+---
+
+*Last updated: 18 December 2026. Author: Bart Mika. Contributors: Eric Partington, Matt Harms, Deshawn Johnston.*
+
+<Note>
+**Reference documentation:** [JWT Authentication (Prisma AIRS AI Gateway documentation)](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt)
+</Note>
+
+## Objective
+
+Configure your identity provider (Idira, Microsoft Entra ID, Okta or PingOne) and Claude Code so that each Claude Code user signs in to the AIRS AI Gateway with their own account, through Claude Code's built-in sign-in (Claude Code 2.1.347 or later).
+
+## How users sign in
+
+Since version 2.1.347, Claude Code can sign users in to an LLM gateway with their company account ([Set up sign-in with company accounts](https://code.claude.com/docs/en/llm-gateway-rollout#set-up-sign-in-with-company-accounts)). Claude Code itself opens your identity provider's sign-in page, keeps the user's token, renews it silently with a refresh token (a longer-lived credential that gets new tokens without asking the user again) and sends it to the AIRS AI Gateway with every request. You turn it on with one setting, delivered to users' computers as a managed setting.
+
+- **On a computer with a browser**, Claude Code opens the sign-in page. After the user signs in, the browser hands the result back to Claude Code through a local address on the same computer, such as `http://127.0.0.1:53180/gateway-sign-in/callback`. This is the redirect URI you register in step [2](#2-configure-your-identity-provider).
+- **On a machine without a browser**, for example over SSH or in a container, Claude Code shows the sign-in address instead. The user opens it in a browser on their own computer and signs in, then pastes the address of the page that fails to load back into Claude Code (step [5b](#5b-sign-in-from-claude-code)).
+
+```mermaid
+sequenceDiagram
+  participant CC as Claude Code
+  participant B as Browser
+  participant IdP as Identity provider
+  participant GW as AIRS AI Gateway
+  CC->>B: 1. Open the sign-in page (first time)
+  B->>IdP: 2. User signs in
+  IdP-->>B: 3. Send the browser to 127.0.0.1 with a one-time code
+  B-->>CC: 4. One-time code
+  CC->>IdP: 5. One-time code + PKCE secret
+  IdP-->>CC: 6. Access token + refresh token
+  CC->>GW: 7. Request + access token
+  GW->>IdP: 8. Get signing keys (JWKS), cached
+  IdP-->>GW: 9. Signing keys
+  GW->>GW: 10. Check the access token
+  GW-->>CC: 11. Model answer
+  loop When the access token expires
+    CC->>IdP: Refresh token, no browser
+    IdP-->>CC: New access token
+    Note over CC,GW: Then 7 to 11 again
+  end
+```
+
+## What Claude Code's sign-in does not cover
+
+Claude Code's sign-in works for users on company-managed computers whose requests the AIRS AI Gateway sends to the model provider with its own credentials, for example Amazon Bedrock, Google Vertex AI, Microsoft Foundry or an Anthropic API key. It does not support these cases:
+
+- **Anthropic subscriptions routed through the AIRS AI Gateway.** Users sign in to Claude Code with their Claude Team or Enterprise seat, and the AIRS AI Gateway passes each request on to Anthropic's endpoint with that login. With Claude Code's sign-in, the identity provider token takes the `Authorization` header and Claude Code sends no other credential, so the Anthropic login never reaches Anthropic.
+- **Per-user configuration.** Claude Code reads the sign-in settings only from machine-wide configuration: a managed settings file or a device-wide MDM policy (step [5a](#5a-put-the-settings-on-users-computers)), which needs administrator rights on the computer. It ignores them in per-user configuration, such as a user's own `settings.json` or a per-user registry policy. This rules out computers you can't configure machine-wide, for example in a pilot or on contractors' laptops.
+- **Sign-in with a short code on another device** (device sign-in, as when signing in a TV). On a machine without a browser, users paste an address instead (step [5b](#5b-sign-in-from-claude-code)).
+
+<Accordion title="If you need to support one of these cases, use a credential helper">
+
+A credential helper is a program that Claude Code runs to get the user's token. Example helpers in Python and Go, with setup steps for each of these cases, are in the [prisma-airs-ai-gateway-credential-helper-examples](https://github.com/PaloAltoNetworks/prisma-airs-ai-gateway-credential-helper-examples) repository on GitHub (community supported). If you build your own, this is what the helper needs for each case:
+
+- **Anthropic subscriptions:**
+
+  - Claude Code runs the helper through the [`customHeadersHelper`](https://code.claude.com/docs/en/settings-reference#customheadershelper) setting (Claude Code 2.1.341 or later). The helper prints the token as a header, `{"x-portkey-api-key": "<token>"}`, and Claude Code keeps sending the Anthropic login in `Authorization`.
+  - The workspace's **User API Key Configuration** (step [1a](#1a-workspace)) forwards the login to Anthropic, for example:
+
+    ```json
+    {
+      "provider": "anthropic",
+      "api_key": "placeholder-overridden-by-forward-headers",
+      "forward_headers": ["authorization", "anthropic-beta"]
+    }
+    ```
+
+  - These users' computers must not get the sign-in settings from step [4](#4-write-claude-codes-sign-in-settings), nor `apiKeyHelper`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`: each would replace the Anthropic login.
+
+- **Per-user configuration:** Claude Code runs the helper from the user's own `settings.json`, through the [`apiKeyHelper`](https://code.claude.com/docs/en/settings-reference#apikeyhelper) setting, or through `customHeadersHelper` for Anthropic subscriptions. Both are read from per-user configuration.
+- **Device sign-in:** the helper uses your identity provider's device authorization grant. Turn it on in the app from step [2](#2-configure-your-identity-provider): the **Device Authorization** grant in Okta (on the app and in the access policy rule) and in PingOne, `"isFallbackPublicClient": true` in the Entra ID manifest.
+
+<Note>
+In every case, make the helper self-contained, for example a compiled executable, and keep the token encrypted in the operating system's keychain, such as the macOS keychain or the Windows Credential Manager. It signs users in through the same identity provider app you create in step [2](#2-configure-your-identity-provider); if it signs users in through the browser, it uses a redirect URI too. The example helpers take it as a setting, `AIGW_REDIRECT_URI`: set it to the redirect URI from step 2b, and the app needs no change. See Anthropic's documentation: [Authentication: Credential management](https://code.claude.com/docs/en/authentication#credential-management), [`apiKeyHelper`](https://code.claude.com/docs/en/settings-reference#apikeyhelper), [`customHeadersHelper`](https://code.claude.com/docs/en/settings-reference#customheadershelper) and [Connect Claude Code to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect).
+</Note>
+
+</Accordion>
+
+## Environment
+
+- Prisma AIRS AI Gateway in Strata Cloud Manager, with providers and a workspace already configured
+- One of these identity providers:
+
+  - Idira (Identity Administration portal)
+  - Microsoft Entra ID, with an administrator who can register apps and grant admin consent (Cloud Application Administrator or higher). Assigning groups to the app requires Entra ID P1 or P2.
+  - Okta with API Access Management (custom authorization servers)
+  - PingOne, with an environment that includes PingOne SSO, and an administrator who can manage applications, resources and groups
+
+- Claude Code 2.1.347 or later, in the terminal or the VS Code extension
+- A way to put a managed settings file on users' computers: device management (MDM), configuration management, or administrator access to each computer
+
+## Choose a mode
+
+The AIRS AI Gateway can read the user's workspace from the token or from its own settings. That gives two ways to set this up, Mode A and Mode B: see [Integration modes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#integration-modes).
+
+|   | Mode B: standard identity provider token (most common) | Mode A: token with gateway claims |
+|---|---|---|
+| Biggest advantage | Reuse an identity provider app you already have, with minimal changes: add the coding agent's redirect URI, and device sign-in if you use it | Works with the SaaS gateway and with hybrid gateways |
+| Gateways | Hybrid gateways only | SaaS and hybrid |
+| Identity provider app | Existing or new app, no extra claims | A dedicated app: the identity provider team adds the claims the gateway reads, such as the workspace |
+| Workspace | Set on each hybrid gateway (step  [3c](#3c-hybrid-gateway-settings-mode-b) ); one per gateway | Set in the token; can differ by user group |
+
+The steps below are written for Mode B and apply to both modes. Mode A's additional steps are in teal folds marked Mode A only. Mode B's gateway settings are in step [3c](#3c-hybrid-gateway-settings-mode-b).
+
+## Procedure
+
+Steps [1](#1-choose-the-workspace), [3](#3-point-the-airs-ai-gateway-at-your-identity-provider) and [5](#5-deploy-and-sign-in) are the same for every identity provider. In steps [2](#2-configure-your-identity-provider) and [4](#4-write-claude-codes-sign-in-settings), open only the section for yours.
+
+Colours in the steps and screenshots:
+
+- 🟨 **Yellow**: a value you collect. You need it in a later step, so keep a note of each one.
+- 🟥 **Red**: a setting you change or check.
+
+### 1. Choose the workspace
+
+#### 1a. Workspace
+
+**Strata Cloud Manager → AI Security → AI Gateway → Workspace Control → \<workspace\> → General**
+
+The slug is shown at the top right. Make sure **User API Key Configuration** is set: it is the config applied to every request from these users. Select the config that routes requests to your model provider: the gateway authenticates to the provider with the credentials in that provider's AIRS AI Gateway integration in Strata Cloud Manager.
+
+Mode B: note the workspace name. You select it on the gateway in step [3c](#3c-hybrid-gateway-settings-mode-b).
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: copy the workspace slug">
+
+<Info>
+🟨 Copy the workspace slug, for example `ws-example-1a2b3c`. You need it in step [2](#2-configure-your-identity-provider), when you add the claims.
+</Info>
+
+</Accordion>
+
+</div>
+
+<Frame>
+  ![Workspace slug and User API Key Configuration](/images/aigw-auth/gw-workspace-slug.png)
+</Frame>
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 1b. Organisation ID (SaaS gateway only)">
+
+#### 1b. Organisation ID (SaaS gateway only)
+
+Skip this on a hybrid gateway: it takes the organisation from its own configuration.
+
+Strata Cloud Manager currently shows the organisation ID only in the values file generated when you register a hybrid gateway. Register a temporary one to read it:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Gateway Registration → Add New Gateway**
+
+- Enter any name, for example `temp-org-id`.
+- Click **Next** through **Workspace Provisioning**, **Request Logging** and **JWT Authentication**, without changing anything, to **Configure Gateway Deployment**.
+- In **values.yaml**, find `ORGANISATIONS_TO_SYNC` under `environment → data`. Its value is the organisation ID.
+
+  <Info>
+  🟨 Copy the organisation ID, for example `example1-org2-id34-5678-90abcdef1234`. You need it in step [2](#2-configure-your-identity-provider), when you add the claims.
+  </Info>
+
+  <Frame>
+    ![values.yaml with ORGANISATIONS_TO_SYNC](/images/aigw-auth/gw-registration-orgid.png)
+  </Frame>
+
+- Click **Done**.
+- Delete the temporary gateway from the **Gateway Registration** list.
+
+The other values on this page (registry password, `PORTKEY_CLIENT_AUTH`) are secrets: do not save or share them.
+
+</Accordion>
+
+</div>
+
+### 2. Configure your identity provider
+
+<Note>
+Already set up your identity provider for Codex with the [Codex article](/guides/use-cases/codex-identity-provider-sign-in)? Use the same app for Claude Code: one app can serve both. In step 2b, add Claude Code's redirect URI next to Codex's. The claims, groups and scopes stay as they are, and steps [1](#1-choose-the-workspace) and [3](#3-point-the-airs-ai-gateway-at-your-identity-provider) are already done.
+</Note>
+
+<Tabs>
+<Tab title="Idira">
+
+<Note>
+**IdP documentation for reference:** [Add and configure the custom OpenID Connect application](https://docs.cyberark.com/manage/latest/en/identity/applications/appscustom/openidaddconfigapp/)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Client ID | `EXAMPLE1-0000-CLID-0000-123456789ABC` |
+| Issuer | `https://example-tenant.id.cyberark.cloud/CLAUDE_CODE_AIGW/` |
+| JWKS URL | `https://example-tenant.id.cyberark.cloud/OAuth2/Keys/CLAUDE_CODE_AIGW` |
+
+#### 2a. Create the OpenID Connect app
+
+**Identity Administration → Apps & Widgets → Web Apps → Add Web Apps → Custom → OpenID Connect → Add**
+
+On the **Settings** tab:
+
+- Enter an **Application ID**, for example `CLAUDE_CODE_AIGW`. It becomes part of the issuer and JWKS URLs.
+- Enter a **Name**.
+- Click **Save**.
+
+<Frame>
+  ![Settings: Application ID](/images/aigw-auth/idira-settings.png)
+</Frame>
+
+#### 2b. Trust
+
+**Web Apps → \<app\> → Trust**
+
+- Under **Identity Provider Configuration**:
+
+  <Info>
+  🟨 Copy the **OpenID Connect client ID**, for example `EXAMPLE1-0000-CLID-0000-123456789ABC`. You need it in step [4](#4-write-claude-codes-sign-in-settings).
+  </Info>
+
+- Copy the **OpenID Connect metadata URL** and open it in a new browser tab. The page shows plain text. Find these two values on it:
+
+  <Info>
+  🟨 `"issuer"`, for example `https://example-tenant.id.cyberark.cloud/CLAUDE_CODE_AIGW/`. You need it in step [4](#4-write-claude-codes-sign-in-settings).
+  </Info>
+
+  <Info>
+  🟨 `"jwks_uri"` (the JWKS URL), for example `https://example-tenant.id.cyberark.cloud/OAuth2/Keys/CLAUDE_CODE_AIGW`. You need it in step [3a](#3a-jwt-authentication).
+  </Info>
+
+  <Frame>
+    ![Trust: client ID and metadata URL](/images/aigw-auth/idira-trust-ids.png)
+  </Frame>
+
+- Leave the client secret unused: Claude Code does not send one, and PKCE protects its requests. Idira accepts refresh token requests without a client secret by default, so there is nothing to change here.
+- Under **Authorized redirect URIs**, click **Add** and enter: <br/>`http://127.0.0.1:53180/gateway-sign-in/callback` <br/>Port `53180` is an example: any free port works, as long as step [4](#4-write-claude-codes-sign-in-settings) uses the same one (`redirectPort`).
+
+  <Frame>
+    ![Trust: authorized redirect URI](/images/aigw-auth/idira-trust-redirects.png)
+  </Frame>
+
+#### 2c. Tokens
+
+**Web Apps → \<app\> → Tokens**
+
+| Setting | Value |
+|---|---|
+| Access and ID token lifetime | **15**  minutes |
+| Issue refresh tokens | checked |
+| Refresh token lifetime | **30**  days, or to match your sign-in session policy |
+| Refresh token idle expiration | **7**  days |
+| Refresh token behavior | **Rotate token after use** |
+| Revoke active tokens on reuse detection | checked |
+
+With rotation, each renewal returns a new refresh token, so a stolen refresh token stops working at the next renewal. Revoking on reuse detection also cancels the user's active tokens if an old refresh token is used again.
+
+<Frame>
+  ![Tokens: lifetimes and refresh token rotation](/images/aigw-auth/idira-tokens.png)
+</Frame>
+
+#### 2d. Scope
+
+**Web Apps → \<app\> → Scope → Authorized scopes → Add**
+
+Add a scope named exactly `completions.write`. Idira fills the token's `scope` claim from the authorized scopes, and the AIRS AI Gateway requires `completions.write`.
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/messages` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Claude Code's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+<Frame>
+  ![Scope: completions.write](/images/aigw-auth/idira-scope.png)
+</Frame>
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 2e. Claim script">
+
+#### 2e. Claim script
+
+**Web Apps → \<app\> → Tokens → Script to set custom claims and headers**
+
+Enter the script, replacing the example value with your workspace slug from step [1a](#1a-workspace):
+
+```
+setClaim('portkey_workspace', 'ws-example-1a2b3c');
+setClaim('scopes', 'completions.write');
+setClaim('email_id', LoginUser.Get('mail'));
+```
+
+On a SaaS gateway, also add this line with your organisation ID from step [1b](#1b-organisation-id-saas-gateway-only). A hybrid gateway does not need it.
+
+```
+setClaim('portkey_oid', 'example1-org2-id34-5678-90abcdef1234');
+```
+
+**Users in several workspaces:** set `portkey_workspace` by role instead of a fixed value, for example:
+
+```
+var roles = LoginUser.RoleNames;
+setClaim('portkey_workspace', roles.indexOf('Example Team A') >= 0 ? 'ws-example-1a2b3c' : 'ws-example-4d5e6f');
+```
+
+A user in both roles gets the first workspace. Each workspace needs its own **User API Key Configuration** (step [1a](#1a-workspace)). Check the result with the script editor's preview for a test user.
+
+<Frame>
+  ![Claim script](/images/aigw-auth/idira-script.png)
+</Frame>
+
+</Accordion>
+
+</div>
+
+#### 2f. Assign the user groups to the app
+
+**Web Apps → \<app\> → Permissions → Add**
+
+- Search for each group whose members use Claude Code and click **Add**.
+- Make sure **Run** is checked. It is by default, with **View** and **Automatically Deploy**.
+- Click **Save**.
+
+Users who are not in the app's permissions, directly or through a group, cannot sign in.
+
+<Frame>
+  ![Permissions: Add and Run](/images/aigw-auth/idira-permissions.png)
+</Frame>
+
+</Tab>
+<Tab title="Microsoft Entra ID">
+
+<Note>
+**IdP documentation for reference:** [Register an application in Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app), [Customize claims issued in the JSON web token](https://learn.microsoft.com/en-us/entra/identity-platform/jwt-claims-customization)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Client ID | `00000000-example-client-0000000000aa` |
+| Issuer | `https://login.microsoftonline.com/<tenant ID>/v2.0` |
+| JWKS URL | `https://login.microsoftonline.com/<tenant ID>/discovery/v2.0/keys?appid=<client ID>` |
+
+#### 2a. Register the app
+
+**Microsoft Entra admin center → Entra ID → App registrations → New registration**
+
+- Enter a name, for example `Claude Code AI Gateway`.
+- **Supported account types**: **Single tenant only - (\<your directory\>)**.
+- Leave **Redirect URI** empty. Step [2b](#2b-edit-the-app-manifest) adds it.
+- Click **Register**.
+
+<Info>
+🟨 From the app's **Overview**, copy the **Application (client) ID**, for example `00000000-example-client-0000000000aa`. You need it in steps [2c](#2c-add-the-api-permission) and 4.
+</Info>
+
+<Frame>
+  ![App overview: Application (client) ID and Directory (tenant) ID](/images/aigw-auth/entra-overview.png)
+</Frame>
+
+On the same **Overview**, find the **Directory (tenant) ID**, for example `00000000-example-tenant-0000000000bb`. Put it and the client ID into these two addresses:
+
+<Info>
+🟨 Issuer, with your tenant ID: `https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/v2.0`. You need it in step [4](#4-write-claude-codes-sign-in-settings).
+</Info>
+
+<Info>
+🟨 JWKS URL, with your tenant ID and client ID: `https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/discovery/v2.0/keys?appid=00000000-example-client-0000000000aa`. You need it in step [3a](#3a-jwt-authentication).
+</Info>
+
+The `?appid=` part returns the keys used for this app's tokens, which Microsoft requires for apps with custom claims.
+
+Microsoft documents `login.microsoftonline.com` for this address. If the AIRS AI Gateway cannot download the keys from it (`fetch failed`, see Troubleshooting), use `login.windows.net` instead, and if **Internal Egress Allowlist** is on, add that host to it in step [3a](#3a-jwt-authentication): Microsoft's older address for the same service, which returns identical keys. The issuer in step [4](#4-write-claude-codes-sign-in-settings) stays `login.microsoftonline.com` either way, because that is the address Entra ID puts in the token.
+
+**Token lifetimes:** Entra ID issues access tokens valid for 60 to 90 minutes and refresh tokens valid for 90 days. Neither can be changed in the portal. To make users sign in again more often, use a Conditional Access **Sign-in frequency** policy for the app.
+
+#### 2b. Edit the app manifest
+
+**App registrations → \<app\> → Manifest**
+
+This step sets the token settings and the redirect URI (the portal's redirect URI box does not accept `http://127.0.0.1` addresses). Every property below is already in the manifest: find it and change its value. Don't add or delete lines. If the line ends with a comma, keep the comma.
+
+1. Find the line that starts with `"acceptMappedClaims"` (inside `"api"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "acceptMappedClaims": true,
+   ```
+
+2. Find the line that starts with `"requestedAccessTokenVersion"` (inside `"api"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "requestedAccessTokenVersion": 2,
+   ```
+
+3. Find the line that starts with `"redirectUris"` (inside `"publicClient"`, not `"web"` or `"spa"`) and change the value after the colon, so the line looks like this:
+
+   ```
+   "redirectUris": [ "http://127.0.0.1/gateway-sign-in/callback" ]
+   ```
+
+4. Click **Save**. If Entra ID shows an error, a comma or quote is missing: compare each line with the ones above.
+
+<Frame>
+  ![Manifest: acceptMappedClaims, requestedAccessTokenVersion and the publicClient redirect URI](/images/aigw-auth/entra-manifest-browser.png)
+</Frame>
+
+What these settings do:
+
+- **Mode A only:** in Mode B, which adds no claims, you can leave `acceptMappedClaims` as it is. `acceptMappedClaims: true` allows the custom claims added in step [2e](#2e-add-the-claims-the-airs-ai-gateway-reads). Without it, sign-in fails with `AADSTS50146`. Set it only on a single-tenant app, as in step [2a](#2a-register-the-app).
+- `requestedAccessTokenVersion: 2` makes Entra ID issue the token format that matches the JWKS URL in step [2a](#2a-register-the-app).
+- `redirectUris` under `publicClient` registers the address as a desktop app, which uses no client secret. Entra ID ignores the port on `127.0.0.1` addresses, so this one entry covers the port Claude Code picks for each sign-in, and step [4](#4-write-claude-codes-sign-in-settings) sets no `redirectPort`.
+
+#### 2c. Add the API permission
+
+**App registrations → \<app\> → Expose an API**
+
+- Next to **Application ID URI**, click **Add**:
+
+  - Keep the proposed `api://00000000-example-client-0000000000aa`.
+  - Click **Save**.
+
+- Click **Add a scope**:
+
+  - **Scope name**: `completions.write`
+  - **Who can consent**: **Admins only**
+  - **Admin consent display name** and **description**: any text, for example `Call AI models through the AI Gateway`
+  - **State**: keep **Enabled**
+  - Click **Add scope**.
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/messages` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Claude Code's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+<Frame>
+  ![Expose an API: completions.write scope](/images/aigw-auth/entra-scope.png)
+</Frame>
+
+**App registrations → \<app\> → API permissions → Add a permission → My APIs → \<app\>**
+
+<Frame>
+  ![Request API permissions: My APIs](/images/aigw-auth/entra-myapis.png)
+</Frame>
+
+- Select **Delegated permissions**.
+- Check **completions.write**.
+- Click **Add permissions**.
+- Click **Grant admin consent for \<your directory\>**, so users are not asked to approve it.
+- Click **Yes**.
+- Check that **Status** shows **Granted for \<your directory\>**.
+
+<Frame>
+  ![API permissions: admin consent granted](/images/aigw-auth/entra-consent.png)
+</Frame>
+
+Requesting this permission makes Entra ID issue an access token for the app itself. A token issued for Microsoft Graph, which is what you get without it, cannot be validated by the AIRS AI Gateway.
+
+#### 2d. Assign the user groups to the app
+
+**Entra ID → Enterprise apps → All applications → \<app\> → Properties**
+
+- Set **Assignment required?** to **Yes**. Without it, every user in the directory can sign in.
+- Click **Save**.
+
+<Frame>
+  ![Enterprise app properties: Assignment required](/images/aigw-auth/entra-props.png)
+</Frame>
+
+**Enterprise apps → \<app\> → Users and groups → Add user/group**
+
+- Under **Users and groups**, click **None Selected**.
+- Select each group whose members use Claude Code.
+- Click **Select**.
+- Click **Assign**.
+
+Users who are not assigned, directly or through a group, cannot sign in.
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 2e. Add the claims the AIRS AI Gateway reads">
+
+#### 2e. Add the claims the AIRS AI Gateway reads
+
+**Enterprise apps → \<app\> → Single sign-on → Attributes & Claims → Edit**
+
+<Frame>
+  ![Single sign-on: Attributes & Claims, Edit](/images/aigw-auth/entra-sso.png)
+</Frame>
+
+Ignore the banner saying OIDC applications require custom signing keys: `acceptMappedClaims` from step [2b](#2b-edit-the-app-manifest) covers this. For each row in the table below:
+
+- Click **Add new claim**.
+- **Name**: the claim name.
+- Leave **Namespace** empty.
+- **Source**: keep **Attribute**.
+- **Source attribute**: type the value, then pick it from the list:
+
+  - For a fixed value, pick the entry in quotes, for example `"completions.write"`.
+  - For `user.mail`, pick the entry without quotes. The quoted one would put the literal text in the token.
+
+- Click **Save**.
+
+| Name | Source attribute | Purpose |
+|---|---|---|
+| `portkey_workspace` | `ws-example-1a2b3c`  (workspace slug from step  [1a](#1a-workspace) ) | AIRS AI Gateway workspace (required) |
+| `portkey_oid` | `example1-org2-id34-5678-90abcdef1234`  (organisation ID from step  [1b](#1b-organisation-id-saas-gateway-only) ) | AIRS AI Gateway organisation (SaaS gateway only; not needed on a hybrid gateway) |
+| `scopes` | `completions.write` | permission to call models (required). Entra ID puts the permission from step  [2c](#2c-add-the-api-permission)  in a claim named  `scp` , which the AIRS AI Gateway does not read. |
+| `email_id` | `user.mail` | user identity in the AIRS AI Gateway logs |
+
+<Frame>
+  ![Manage claim: portkey_workspace with a fixed value](/images/aigw-auth/entra-claim.png)
+</Frame>
+
+<Frame>
+  ![Attributes & Claims: the three claims](/images/aigw-auth/entra-claims-list.png)
+</Frame>
+
+**Users in several workspaces:** open the `portkey_workspace` claim, expand **Claim conditions**, and add one row per group:
+
+- **User type**: **Members**
+- **Scoped Groups**: the group
+- **Source**: **Attribute**, with that group's workspace slug as the value
+
+When a user matches several rows, the last matching row wins. Each workspace needs its own **User API Key Configuration** (step [1a](#1a-workspace)).
+
+</Accordion>
+
+</div>
+
+</Tab>
+<Tab title="Okta">
+
+<Note>
+**IdP documentation for reference:** [Create OpenID Connect app integrations](https://help.okta.com/en-us/content/topics/apps/apps_app_integration_wizard_oidc.htm), [Customize tokens returned from Okta with custom claims](https://developer.okta.com/docs/guides/customize-tokens-returned-from-okta/main/)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Issuer URI | `https://example-org.okta.com/oauth2/default` |
+| Client ID | `0oaEXAMPLEclientID123` |
+| JWKS URL | `https://example-org.okta.com/oauth2/default/v1/keys` |
+
+#### 2a. Choose the authorization server
+
+**Okta Admin Console → Security → API → Authorization Servers**
+
+Use **default** or a dedicated custom authorization server. Tokens from Okta's org authorization server (`https://example-org.okta.com/oauth2/v1/…`) cannot be validated by the AIRS AI Gateway.
+
+<Info>
+🟨 Copy the **Issuer URI**, for example `https://example-org.okta.com/oauth2/default`. You need it in step [4](#4-write-claude-codes-sign-in-settings).
+</Info>
+
+<Frame>
+  ![Authorization servers and issuer URI](/images/aigw-auth/okta-authz-servers.png)
+</Frame>
+
+The JWKS URL is the issuer followed by `/v1/keys`. To confirm: click the server name → **Settings**, open the **Metadata URI** link in your browser and find `"jwks_uri"` on the page.
+
+<Info>
+🟨 Copy the JWKS URL, for example `https://example-org.okta.com/oauth2/default/v1/keys`. You need it in step [3a](#3a-jwt-authentication).
+</Info>
+
+<Frame>
+  ![Authorization server settings: issuer and metadata URI](/images/aigw-auth/okta-authz-settings.png)
+</Frame>
+
+#### 2b. Create the app integration
+
+**Applications → Applications → Create App Integration**
+
+- On the first page:
+
+  - Select **OIDC - OpenID Connect**.
+  - Select **Native Application**. A native app has no client secret, so nothing secret is distributed to user computers.
+  - Click **Next**.
+
+  <Frame>
+    ![Create app integration: OIDC, Native Application](/images/aigw-auth/okta-create-app.png)
+  </Frame>
+
+- On the next page:
+
+  - Enter a name.
+  - Select **Use Okta-generated client ID**.
+  - Under **Grant type**, check **Refresh Token**. Keep **Authorization Code** checked (Okta checks it for you).
+  - Replace the sign-in redirect URI with: <br/>`http://127.0.0.1:53180/gateway-sign-in/callback` <br/>Port `53180` is an example: any free port works, as long as step [4](#4-write-claude-codes-sign-in-settings) uses the same one (`redirectPort`).
+
+  <Frame>
+    ![Name, client ID, Authorization Code and Refresh Token grants, sign-in redirect URI](/images/aigw-auth/okta-new-native-app-browser.png)
+  </Frame>
+
+- Under **Assignments**:
+
+  - Select **Limit access to selected groups** and pick the groups, or **Skip group assignment for now**. Step [2c](#2c-assign-the-user-groups-to-the-app) shows where to add groups later.
+  - Click **Save**.
+
+  <Frame>
+    ![Assignments](/images/aigw-auth/okta-new-native-app-2.png)
+  </Frame>
+
+- On the app's **General** tab, confirm:
+
+  - **Client authentication** is **None**.
+  - **Require PKCE as additional verification** is checked.
+
+  <Info>
+  🟨 Copy the **Client ID**, for example `0oaEXAMPLEclientID123`. You need it in step [4](#4-write-claude-codes-sign-in-settings).
+  </Info>
+
+  <Frame>
+    ![Client ID, client authentication None, PKCE](/images/aigw-auth/okta-app-client-credentials.png)
+  </Frame>
+
+- Further down the same tab, in **General Settings**:
+
+  - Click **Edit**.
+  - Under **Refresh Token**, select **Rotate token after every use**. A stolen refresh token then stops working at the next renewal.
+  - Click **Save** at the bottom of **General Settings**.
+
+  <Frame>
+    ![Refresh token rotation](/images/aigw-auth/okta-app-refresh-rotation.png)
+  </Frame>
+
+#### 2c. Assign the user groups to the app
+
+**Applications → Applications → \<app\> → Assignments → Assign → Assign to Groups**
+
+- Click **Assign** next to each group whose members use Claude Code.
+- Click **Done**.
+
+Users who are not assigned, directly or through a group, cannot sign in.
+
+<Frame>
+  ![App assignments: assign to groups](/images/aigw-auth/okta-app-assignments.png)
+</Frame>
+
+<div style={{borderLeft: "4px solid rgb(15,138,131)", background: "rgba(15,138,131,0.16)", borderRadius: "14px", padding: "6px 6px 6px 4px", margin: "12px 0"}}>
+
+<Accordion title="Mode A only: 2d. Add the claims the AIRS AI Gateway reads">
+
+#### 2d. Add the claims the AIRS AI Gateway reads
+
+**Security → API → Authorization Servers → \<server\> → Claims → Add Claim**
+
+Add one claim per row. For each:
+
+- **Include in token type**: **Access Token** / **Always**
+- **Value type**: **Expression**
+- **Value**: from the table. Literal values need the double quotes.
+- **Include in**: **Any scope**
+- Click **Create**.
+
+| Name | Value | Purpose |
+|---|---|---|
+| `portkey_workspace` | `"ws-example-1a2b3c"`  (workspace slug from step  [1a](#1a-workspace) ) | AIRS AI Gateway workspace (required) |
+| `portkey_oid` | `"example1-org2-id34-5678-90abcdef1234"`  (organisation ID from step  [1b](#1b-organisation-id-saas-gateway-only) ) | AIRS AI Gateway organisation (SaaS gateway only; not needed on a hybrid gateway) |
+| `scopes` | `"completions.write"` | permission to call models (required) |
+| `email_id` | `user.email` | user identity in the AIRS AI Gateway logs |
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/messages` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Claude Code's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+<Frame>
+  ![Claim settings](/images/aigw-auth/okta-claim-edit.png)
+</Frame>
+
+<Frame>
+  ![Claims list](/images/aigw-auth/okta-claims.png)
+</Frame>
+
+**Users in several workspaces:** set `portkey_workspace` by group instead of a fixed value, for example `isMemberOfGroupName("Example Team A") ? "ws-example-1a2b3c" : "ws-example-4d5e6f"`. A user in both groups gets the first workspace. Each workspace needs its own **User API Key Configuration** (step [1a](#1a-workspace)).
+
+</Accordion>
+
+</div>
+
+#### 2e. Allow the app to get tokens
+
+**Security → API → Authorization Servers → \<server\> → Access Policies**
+
+Make sure a policy applies to the app (if none does: **Add New Access Policy** → **Assign to** the app), and that its rule allows the following.
+
+| Setting | Value |
+|---|---|
+| Grant type | **Authorization Code** |
+| User is | **Any user assigned the app** |
+| Scopes requested | **Any scopes** , or at least  `openid` ,  `profile` ,  `offline_access` |
+| Access token lifetime | **15 minutes**  recommended, at most 1 hour. |
+| Refresh token lifetime | **90 days** ,  **but will expire if not used every 7 days** . Match your sign-in session policy. |
+
+<Frame>
+  ![Access policy rule](/images/aigw-auth/okta-policy-rule.png)
+</Frame>
+
+</Tab>
+<Tab title="PingOne">
+
+<Note>
+**IdP documentation for reference:** [Adding a custom resource](https://docs.pingidentity.com/pingone/applications/p1_adding_custom_resource.html), [Customizing access tokens](https://docs.pingidentity.com/pingone/applications/p1_customize_access_token.html), [Editing an application - Native](https://docs.pingidentity.com/pingone/applications/p1_edit_application_native.html), [Application access control](https://docs.pingidentity.com/pingone/applications/p1_application_access_control.html)
+</Note>
+
+🟨 Values you collect in this step:
+
+| Value | Example format |
+|---|---|
+| Client ID | `example2-clnt-id34-5678-90abcdef5678` |
+| Issuer | `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as` |
+| JWKS URL | `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as/jwks` |
+
+#### 2a. Create the resource with the claims and scope
+
+**PingOne admin console → \<environment\> → Applications → Resources → +**
+
+In PingOne, the claims and scopes of an access token belong to a custom resource.
+
+- On **Create Resource Profile**:
+
+  - Enter a **Resource Name**, for example `AIRS AI Gateway - Claude Code`. PingOne accepts letters, digits, spaces, dashes, periods and underscores, but not brackets.
+  - Enter an **Audience**, for example `https://aigw-claude-code.example.com`. It is an identifier, not an address; the AIRS AI Gateway does not check it.
+  - Set **Access token time to live** to **3600** seconds or less.
+  - Click **Next**.
+
+  <Frame>
+    ![Resource profile: audience and access token time to live](/images/aigw-auth/ping-resource-overview.png)
+  </Frame>
+
+- On **Attributes**: in Mode B, keep the default `sub` attribute and click **Next**. **Mode A only:** click **+ Add** for each row of the table. For an expression, click the gear icon next to the mapping, enter the value, click **Test Expression**, then **Save**. Literal values need the single quotes. Keep the default `sub` attribute. Then click **Next**.
+
+  | Attribute | PingOne mapping | Purpose |
+  |---|---|---|
+  | `portkey_workspace` | Expression:  `'ws-example-1a2b3c'`  (workspace slug from step  [1a](#1a-workspace) ) | AIRS AI Gateway workspace (required) |
+  | `portkey_oid` | Expression:  `'example1-org2-id34-5678-90abcdef1234'`  (organisation ID from step  [1b](#1b-organisation-id-saas-gateway-only) ) | AIRS AI Gateway organisation (SaaS gateway only; not needed on a hybrid gateway) |
+  | `email_id` | **Email Address** | user identity in the AIRS AI Gateway logs |
+
+  <Frame>
+    ![Build and Test Expression for portkey_workspace](/images/aigw-auth/ping-expression.png)
+  </Frame>
+
+  <Frame>
+    ![Resource attributes: email_id, portkey_oid, portkey_workspace, sub](/images/aigw-auth/ping-resource-attributes.png)
+  </Frame>
+
+- On **Scopes**, click **+ Add Scope**, enter `completions.write` as the **Scope Name**, and click **Save**.
+
+  <Frame>
+    ![Resource scope completions.write](/images/aigw-auth/ping-resource-scopes.png)
+  </Frame>
+
+<Note>
+`completions.write` is the AIRS AI Gateway's label for permission to call models. It covers every model endpoint, including `/v1/messages` and `/v1/models`: see [Endpoints requiring completions.write](https://portkey.ai/docs/aigw/help-center/you-do-not-have-enough-permissions#endpoints-requiring-completions-write). Claude Code's requests are refused with 403 when the token lacks it. The name derives from OpenAI's original "completions" API. For the complete list of permissions a token can carry, see [Gateway scopes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#gateway-scopes).
+</Note>
+
+PingOne writes the scopes it grants into the token's `scope` claim, which the AIRS AI Gateway reads. Do not add an attribute named `scope`.
+
+#### 2b. Create the app
+
+**Applications → Applications → +**
+
+- On **Add Application**:
+
+  - Enter an **Application Name**.
+  - Select **Native**. A native app has no client secret, so nothing secret is distributed to user computers.
+  - Click **Save**.
+
+  <Frame>
+    ![Add Application: name and Native type](/images/aigw-auth/ping-add-app.png)
+  </Frame>
+
+- On the app's **Configuration** tab, click the pencil icon.
+
+  - Under **Grant Type**, check **Refresh Token**. Keep the default refresh token durations or match them to your sign-in session policy.
+  - Under **Grant Type**, keep **Authorization Code** with **PKCE Enforcement** set to **S256\_REQUIRED**.
+  - Under **Redirect URIs**, add: <br/>`http://127.0.0.1:53180/gateway-sign-in/callback` <br/>Port `53180` is an example: any free port works, as long as step [4](#4-write-claude-codes-sign-in-settings) uses the same one (`redirectPort`).
+  - Confirm **Token Endpoint Authentication Method** is **None**.
+  - Click **Save**.
+
+  <Frame>
+    ![Grant types: Authorization Code with PKCE, Refresh Token](/images/aigw-auth/ping-app-grants.png)
+  </Frame>
+
+  <Frame>
+    ![Redirect URIs and token endpoint authentication method None](/images/aigw-auth/ping-app-redirects.png)
+  </Frame>
+
+- Turn on the toggle at the top of the app: new apps start disabled.
+
+  <Info>
+  🟨 Copy the **Client ID** from the app's **Overview** tab, for example `example2-clnt-id34-5678-90abcdef5678`. You need it in step [4](#4-write-claude-codes-sign-in-settings).
+  </Info>
+
+  <Frame>
+    ![App overview: Client ID and the enable toggle](/images/aigw-auth/ping-app-overview.png)
+  </Frame>
+
+- On the same **Overview** tab, under **Connection Details**, the issuer is **Issuer ID** and the JWKS URL is **JWKS Endpoint**. The host depends on your PingOne region: `auth.pingone.com` (North America), `auth.pingone.eu`, `auth.pingone.ca`, `auth.pingone.asia` or `auth.pingone.com.au`.
+
+  <Info>
+  🟨 Copy the **Issuer ID**, for example `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as`. You need it in step [4](#4-write-claude-codes-sign-in-settings).
+  </Info>
+
+  <Info>
+  🟨 Copy the **JWKS Endpoint**, for example `https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as/jwks`. You need it in step [3a](#3a-jwt-authentication).
+  </Info>
+
+  <Frame>
+    ![Connection details: Issuer ID and JWKS Endpoint](/images/aigw-auth/ping-app-connection.png)
+  </Frame>
+
+#### 2c. Allow the app to request the scopes
+
+**Applications → Applications → \<app\> → Resources → pencil icon**
+
+- Select `completions.write` under the resource from step [2a](#2a-create-the-resource-with-the-claims-and-scope), and `profile` under **OpenID Connect**. `openid` is always granted.
+- Click **Save**.
+
+A scope reaches the token only when it exists on the resource, is allowed here, and is requested in Claude Code's sign-in settings (step [4](#4-write-claude-codes-sign-in-settings)).
+
+<Frame>
+  ![Allowed scopes: completions.write, openid, profile](/images/aigw-auth/ping-app-resources.png)
+</Frame>
+
+#### 2d. Assign the user groups to the app
+
+**Applications → Applications → \<app\> → Access → pencil icon**
+
+- Under **Group Membership Policy**, select each group whose members use Claude Code.
+- Click **Save**.
+
+With no group listed, every user in the environment can sign in.
+
+<Frame>
+  ![Access: group membership policy](/images/aigw-auth/ping-app-access.png)
+</Frame>
+
+</Tab>
+</Tabs>
+
+### 3. Point the AIRS AI Gateway at your identity provider
+
+#### 3a. JWT Authentication
+
+If **Internal Egress Allowlist** is turned on, first allow the gateway to reach your identity provider:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Security → Internal Egress Allowlist → Add Hostname**
+
+- Enter the host of your JWKS URL from step [2](#2-configure-your-identity-provider), for example `example-org.okta.com`, `login.microsoftonline.com` or `auth.pingone.com`, and save.
+
+While the allowlist is on, Strata Cloud Manager refuses a JWKS URL whose host is not on it, with `not in your organisation's allowed hosts`. If it is off, skip this part.
+
+Then set the JWKS URL:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Authentication → JWT Authentication**
+
+- Turn on **JWT Authentication**.
+- Select **JWKS URL** and paste the JWKS URL from step [2](#2-configure-your-identity-provider).
+- Leave **JWT Validation Settings** empty.
+- Click **Save**.
+
+  <Frame>
+    ![JWT Authentication, example with an Okta JWKS URL](/images/aigw-auth/gw-jwt-okta.png)
+  </Frame>
+
+Use the URL rather than **JWKS JSON**, because identity providers rotate their keys. The JWKS URL applies to the SaaS gateway, to every hybrid gateway that does not override it (see below), and to every workspace, so all of them trust this one identity provider. Changing it to another provider stops sign-ins through the previous one.
+
+A hybrid gateway can have its own JWT settings, which replace these for that gateway only. If its users are rejected although the settings above are right, check whether the override is on:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Gateway Registration → pencil icon next to the gateway → JWT Authentication**
+
+When the switch is off, the gateway uses the settings above. You can also set the override when you add a gateway (**Add New Gateway** → **JWT Authentication**).
+
+<Frame>
+  ![Per-gateway JWT Authentication override](/images/aigw-auth/gw-registration-jwt-override.png)
+</Frame>
+
+The change reaches the gateways in about a minute.
+
+#### 3b. Block Inline Configurations
+
+**Admin Settings → Security → Inline Configuration**
+
+Turn on **Block Inline Configurations**, so a client cannot choose its own provider or config and bypass the workspace's **User API Key Configuration**.
+
+<Frame>
+  ![Block Inline Configurations](/images/aigw-auth/gw-security-inline.png)
+</Frame>
+
+#### 3c. Hybrid gateway settings (Mode B)
+
+Mode B only. The token names no workspace and no permission, so the hybrid gateway takes them from its own settings. Make these settings on every hybrid gateway these users reach.
+
+**Strata Cloud Manager → AI Security → AI Gateway → Admin Settings → Gateway Registration → pencil icon next to the gateway**
+
+For a new gateway: **Add New Gateway** → **Workspace Provisioning**.
+
+- Select **Allow Specific Workspaces** and turn on the workspace from step [1a](#1a-workspace). Requests from these users go to the first workspace in the list.
+
+Then, in the gateway's **values.yaml**, under `environment → data`, add these lines and redeploy the gateway:
+
+```yaml
+JWT_LOCAL_AUTH_DEFAULT_SCOPES: "completions.write"
+JWT_JIT_USER_ACCESS: "ON"
+```
+
+- `JWT_LOCAL_AUTH_DEFAULT_SCOPES` gives every token the permission to call models, so the identity provider does not have to add it.
+- `JWT_JIT_USER_ACCESS`: recent gateway versions (for example 2.36) accept a user's token only if that user is a member of the workspace. Users who exist only in your identity provider, and are not synced into the workspace through Cloud Identity Engine Directory Sync, are otherwise rejected with 403 `User is not a member of the resolved workspace` (error code 033). Budgets and policies still apply to them. A per-user budget policy uses the key `metadata._user`, which holds the part of the user's email before the @, for example `jdoe`.
+- `ORGANISATIONS_TO_SYNC`, already in the file, must list one organisation.
+
+<Note>
+**Note:** in Mode A, `JWT_JIT_USER_ACCESS: "ON"` is needed on recent hybrid gateway versions too, for the same reason. See [Integration modes](https://portkey.ai/docs/aigw/product/enterprise-offering/org-management/jwt#integration-modes) for both modes.
+</Note>
+
+### 4. Write Claude Code's sign-in settings
+
+The sign-in needs **Claude Code 2.1.347 or later**, in the terminal or in the VS Code extension. Earlier versions ignore these settings.
+
+Create a file named `managed-settings.json` with the content for your identity provider, and replace the example values with yours. Step [5a](#5a-put-the-settings-on-users-computers) puts it on users' computers. If you already deliver managed settings for Claude Code, add `inferenceIdpOidc` and `ANTHROPIC_BASE_URL` to them instead. All fields are described in [`inferenceIdpOidc`](https://code.claude.com/docs/en/settings-reference#inferenceidpoidc).
+
+<Tabs>
+<Tab title="Idira">
+
+```json
+{
+  "env": { "ANTHROPIC_BASE_URL": "https://example.gateway.address" },
+  "inferenceIdpOidc": {
+    "clientId": "EXAMPLE1-0000-CLID-0000-123456789ABC",
+    "issuer": "https://example-tenant.id.cyberark.cloud/CLAUDE_CODE_AIGW/",
+    "redirectPort": 53180,
+    "bearerTokenType": "access_token",
+    "scopes": "openid profile completions.write",
+    "appendOfflineAccess": false
+  }
+}
+```
+
+- `ANTHROPIC_BASE_URL`: your AIRS AI Gateway address. It must start with `https://`.
+- `clientId`: the client ID from step [2b](#2b-trust).
+- `issuer`: the issuer from step [2b](#2b-trust), with its closing `/`.
+- `bearerTokenType`: `"access_token"` sends the access token, which carries the claims the AIRS AI Gateway reads (step [2](#2-configure-your-identity-provider)). Without it, Claude Code sends the ID token, which lacks them, and the gateway refuses the requests.
+- `redirectPort`: the port of the redirect URI from step [2b](#2b-trust).
+- `scopes`: `openid profile` are the standard sign-in scopes. `completions.write` must be requested, because Idira only puts scopes the app asks for into the token (step [2d](#2d-scope)).
+- `appendOfflineAccess`: `false` stops Claude Code from adding `offline_access` to the scopes. Idira does not need it: it issues the refresh token because of the **Issue refresh tokens** setting (step [2c](#2c-tokens)).
+
+</Tab>
+<Tab title="Microsoft Entra ID">
+
+```json
+{
+  "env": { "ANTHROPIC_BASE_URL": "https://example.gateway.address" },
+  "inferenceIdpOidc": {
+    "clientId": "00000000-example-client-0000000000aa",
+    "issuer": "https://login.microsoftonline.com/00000000-example-tenant-0000000000bb/v2.0",
+    "bearerTokenType": "access_token",
+    "scopes": "openid profile offline_access api://00000000-example-client-0000000000aa/completions.write"
+  }
+}
+```
+
+- `ANTHROPIC_BASE_URL`: your AIRS AI Gateway address. It must start with `https://`.
+- `clientId`: the client ID from step [2a](#2a-register-the-app).
+- `issuer`: the issuer from step [2a](#2a-register-the-app).
+- `bearerTokenType`: `"access_token"` sends the access token, which carries the claims the AIRS AI Gateway reads (step [2](#2-configure-your-identity-provider)). Without it, Claude Code sends the ID token, which lacks them, and the gateway refuses the requests.
+- No `redirectPort`: Entra ID ignores the port of a `127.0.0.1` redirect URI (step [2b](#2b-edit-the-app-manifest)), so Claude Code picks a free port for each sign-in.
+- `scopes`: `openid profile` are the standard sign-in scopes. `offline_access` makes Entra ID issue a refresh token, so users don't have to sign in again every hour. `api://<client ID>/completions.write` is the permission from step [2c](#2c-add-the-api-permission); the `api://` prefix makes Entra ID issue the token for your app, with your custom claims, instead of a Microsoft Graph token.
+
+</Tab>
+<Tab title="Okta">
+
+```json
+{
+  "env": { "ANTHROPIC_BASE_URL": "https://example.gateway.address" },
+  "inferenceIdpOidc": {
+    "clientId": "0oaEXAMPLEclientID123",
+    "issuer": "https://example-org.okta.com/oauth2/default",
+    "redirectPort": 53180,
+    "bearerTokenType": "access_token",
+    "scopes": "openid profile"
+  }
+}
+```
+
+- `ANTHROPIC_BASE_URL`: your AIRS AI Gateway address. It must start with `https://`.
+- `clientId`: the client ID from step [2b](#2b-create-the-app-integration).
+- `issuer`: the issuer from step [2a](#2a-choose-the-authorization-server).
+- `bearerTokenType`: `"access_token"` sends the access token, which carries the claims the AIRS AI Gateway reads (step [2](#2-configure-your-identity-provider)). Without it, Claude Code sends the ID token, which lacks them, and the gateway refuses the requests.
+- `redirectPort`: the port of the sign-in redirect URI from step [2b](#2b-create-the-app-integration).
+- `scopes`: `openid profile` are the standard sign-in scopes. Claude Code adds `offline_access` itself, which makes Okta issue a refresh token together with the **Refresh Token** grant (step [2b](#2b-create-the-app-integration)). Don't add `completions.write`: the `scopes` claim from step [2d](#2d-add-the-claims-the-airs-ai-gateway-reads) puts it in every token, and requesting it fails with `invalid_scope`.
+
+</Tab>
+<Tab title="PingOne">
+
+```json
+{
+  "env": { "ANTHROPIC_BASE_URL": "https://example.gateway.address" },
+  "inferenceIdpOidc": {
+    "clientId": "example2-clnt-id34-5678-90abcdef5678",
+    "issuer": "https://auth.pingone.com/example0-env1-id23-4567-89abcdef0123/as",
+    "redirectPort": 53180,
+    "bearerTokenType": "access_token",
+    "scopes": "openid profile completions.write",
+    "appendOfflineAccess": false
+  }
+}
+```
+
+- `ANTHROPIC_BASE_URL`: your AIRS AI Gateway address. It must start with `https://`.
+- `clientId`: the client ID from step [2b](#2b-create-the-app).
+- `issuer`: the issuer from step [2b](#2b-create-the-app).
+- `bearerTokenType`: `"access_token"` sends the access token, which carries the claims the AIRS AI Gateway reads (step [2](#2-configure-your-identity-provider)). Without it, Claude Code sends the ID token, which lacks them, and the gateway refuses the requests.
+- `redirectPort`: the port of the redirect URI from step [2b](#2b-create-the-app).
+- `scopes`: `openid profile` are the standard sign-in scopes. `completions.write` must be requested, because PingOne puts only the requested scopes in the token's `scope` claim (step [2c](#2c-allow-the-app-to-request-the-scopes)).
+- `appendOfflineAccess`: `false` stops Claude Code from adding `offline_access` to the scopes. PingOne does not need it: it issues the refresh token because of the **Refresh Token** grant (step [2b](#2b-create-the-app)).
+
+</Tab>
+</Tabs>
+
+Claude Desktop does not read this file: it has a setting of the same name in its own [configuration](https://claude.com/docs/third-party/claude-desktop/configuration#inferenceidpoidc).
+
+### 5. Deploy and sign in
+
+#### 5a. Put the settings on users' computers
+
+Deliver the file from step [4](#4-write-claude-codes-sign-in-settings) with your device management (MDM) or configuration management tool. Writing it needs administrator rights. Claude Code reads it from:
+
+| System | Location |
+|---|---|
+| macOS | `/Library/Application Support/ClaudeCode/managed-settings.json` |
+| Windows | `C:\Program Files\ClaudeCode\managed-settings.json` |
+| Linux and WSL | `/etc/claude-code/managed-settings.json` |
+
+- You can deliver the same settings as a device-wide MDM policy instead: a macOS configuration profile or a Windows registry policy under `HKLM`. See [Managed settings: delivery mechanisms](https://code.claude.com/docs/en/managed-settings#delivery-mechanisms).
+- If you already have a device-wide MDM policy for Claude Code, add the settings to it: Claude Code then reads `inferenceIdpOidc` only from there. If you use a [policy helper](https://code.claude.com/docs/en/settings-reference#policyhelper), add them to the MDM policy or managed settings file that names it.
+- Claude Code ignores `inferenceIdpOidc` in a user's own settings, in a per-user registry policy, in server-managed settings and in a policy helper's output.
+- If users had a credential helper set up, the sign-in replaces it: Claude Code no longer sends the helper's token. Remove the old setting when convenient.
+
+#### 5b. Sign in from Claude Code
+
+In the terminal
+
+Sign in either way:
+
+- **In a Claude Code session:**
+
+  1. Start `claude`. The **Sign in to your organization's gateway** screen opens; if it does not, run `/login`.
+  2. Press **Enter**. The browser opens your identity provider's sign-in page. Sign in.
+  3. Claude Code shows **Signed in to your organization's gateway as** and your account.
+
+- **Without starting a session:**
+
+  1. Run `claude auth login --organization-gateway`.
+  2. Press **Enter**. The browser opens your identity provider's sign-in page. Sign in.
+  3. The command shows **Signed in to your organization's gateway as** and your account.
+
+On a machine without a browser
+
+For example over SSH, in a container or on a remote machine:
+
+- **In a Claude Code session:**
+
+  1. Start `claude` and run `/login`, then press **Enter**. Claude Code shows the sign-in address and a box to paste into.
+  2. Open the address in a browser on your own computer and sign in.
+  3. The browser then fails to load a page whose address starts with `http://127.0.0.1`. Copy that address from the browser's address bar and paste it into Claude Code. Paste it nowhere else: it carries a one-time code for your sign-in.
+
+  Over SSH, instead of pasting, you can forward the port: on your own computer, first run the `ssh -N -L` command that Claude Code shows. The page then loads and the sign-in finishes by itself.
+
+- **Without starting a session:** not supported. `claude auth login --organization-gateway` has no box to paste the address into, so use the session sign-in above.
+
+In VS Code
+
+Send a message. On the sign-in screen, click **Cloud gateway**, then **Sign in**.
+
+Then send a message: Claude Code answers. Run `/status`: the **Gateway sign-in** line names your account.
+
+The sign-in belongs to the gateway address. If `ANTHROPIC_BASE_URL` changes, users sign in again.
+
+#### 5c. Check the AIRS AI Gateway logs
+
+Confirm the request shows the user's email:
+
+**Strata Cloud Manager → AI Security → AI Gateway → Observability → Logs**
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| Strata Cloud Manager refuses the JWKS URL:  `not in your organisation's allowed hosts` | **Internal Egress Allowlist**  is on and does not list the JWKS URL's host. Add it (step  [3a](#3a-jwt-authentication) ) |
+| Tokens are still rejected two minutes after you changed the JWKS URL | Reopen  **JWT Authentication**  (step  [3a](#3a-jwt-authentication) ). If the JWKS URL is not the one you entered, the save did not apply: save again |
+| Hybrid gateway: 403  `User is not a member of the resolved workspace`  (error code 033) | The gateway requires workspace membership and the user is not synced into the workspace. Set  `JWT_JIT_USER_ACCESS: "ON"`  in the gateway's  **values.yaml**  (step  [3a](#3a-jwt-authentication) ) |
+| Mode B: 403 asking for  `completions.write`  or another scope | The hybrid gateway lacks  `JWT_LOCAL_AUTH_DEFAULT_SCOPES`  (step  [3c](#3c-hybrid-gateway-settings-mode-b) ) |
+| Sign-in works through one gateway but tokens are rejected by a hybrid gateway | That gateway has its own JWT settings that override the organisation's (step  [3a](#3a-jwt-authentication) ). Correct them, or turn the override off |
+| Claude Code shows its regular login choices instead of  **Sign in to your organization's gateway** | Claude Code did not load the sign-in settings: the file is not in a managed location (step  [5a](#5a-put-the-settings-on-users-computers) ; a user's own  `settings.json`  does not count), Claude Code is older than 2.1.347, or a variable such as  `CLAUDE_CODE_USE_BEDROCK`  selects a cloud provider. In  `/status` ,  **Setting sources**  lists the managed settings when they are loaded |
+| Sign-in page says the redirect address is not registered or does not match | The redirect URI in step  [2](#2-configure-your-identity-provider)  is missing or differs: path  `/gateway-sign-in/callback` , and except on Entra ID, the port set as  `redirectPort`  in step  [4](#4-write-claude-codes-sign-in-settings) |
+| **Not signed in to gateway**  after the gateway address changed | The sign-in belongs to the gateway address. Run  `/login`  again |
+| AIRS AI Gateway 401  `Jwt issuer is not configured` | The JWKS URL in step  [3a](#3a-jwt-authentication)  belongs to another identity provider or app than the one that issued the token |
+| AIRS AI Gateway 401 | `"bearerTokenType": "access_token"`  missing from the sign-in settings (step  [4](#4-write-claude-codes-sign-in-settings) ), so Claude Code sends the ID token, which lacks the claims; or  `portkey_workspace`  missing or wrong, or on a SaaS gateway  `portkey_oid`  missing or wrong, or the JWKS URL does not belong to the app or authorization server that issued the token. Check your provider's section below for more causes |
+| AIRS AI Gateway 401  `No matching key found for kid`  right after changing the JWKS URL | The gateway is still using the previous identity provider's keys. Wait a minute and retry |
+| AIRS AI Gateway 403 | `scopes`  claim (PingOne:  `scope` ) missing or does not contain  `completions.write`  (step  [2](#2-configure-your-identity-provider) ) |
+| AIRS AI Gateway 400 asking for  `x-portkey-config` | The workspace has no  **User API Key Configuration**  (step  [1a](#1a-workspace) ) |
+| Users with an Anthropic subscription get errors from Anthropic | The sign-in in this article does not carry their Anthropic login: see  [What Claude Code's sign-in does not cover](#what-claude-codes-sign-in-does-not-cover) |
+
+<Tabs>
+<Tab title="Idira">
+
+| Symptom | Cause |
+|---|---|
+| Sign-in:  `access_denied` , "You don't have permission to access this application" | User not in the app's  **Permissions**  (step  [2f](#2f-assign-the-user-groups-to-the-app) ), or the app's  **Policy**  (authentication rules or Access Orchestration) refuses the device, browser or network the user signs in from. Check  **Web Apps → \<app\> → Policy** |
+| Sign-in error mentioning the redirect URI, or  `invalid redirect` | The redirect URI in step  [2b](#2b-trust)  does not match exactly. Its port must be the  `redirectPort`  in step  [4](#4-write-claude-codes-sign-in-settings) |
+| Users have to sign in again at every token expiry | Refresh tokens are not issued: check  **Issue refresh tokens**  (step  [2c](#2c-tokens) ) |
+| Token renewal fails with  `invalid_client` | The Idira tenant refuses refresh requests without a client secret for this app. Contact Idira support to allow them for the app (public client) |
+
+</Tab>
+<Tab title="Microsoft Entra ID">
+
+| Symptom | Cause |
+|---|---|
+| Sign-in error  `AADSTS50011`  (reply URL does not match) | Redirect URI missing or misspelled in the manifest (step  [2b](#2b-edit-the-app-manifest) ) |
+| Sign-in error  `AADSTS50105`  (user not assigned) | User not in an assigned group (step  [2d](#2d-assign-the-user-groups-to-the-app) ) |
+| Sign-in asks for administrator approval, or  `AADSTS65001` | Admin consent not granted (step  [2c](#2c-add-the-api-permission) ) |
+| Sign-in error  `AADSTS50146`  or  `AADSTS501461` | `acceptMappedClaims`  not set, or the scopes in step  [4](#4-write-claude-codes-sign-in-settings)  do not use the  `api://<client ID>`  address (steps  [2b](#2b-edit-the-app-manifest) ,  [2c](#2c-add-the-api-permission) ) |
+| Sign-in error  `AADSTS7000218`  (client secret required) | Redirect URI added under  **Web**  instead of  `publicClient`  (step  [2b](#2b-edit-the-app-manifest) ) |
+| Users have to sign in again at every token expiry | `offline_access`  missing from the scopes (step  [4](#4-write-claude-codes-sign-in-settings) ) |
+| AIRS AI Gateway 401  `JWT verification failed: fetch failed` | The gateway cannot download the keys from the JWKS URL. Replace  `login.microsoftonline.com`  with  `login.windows.net`  in the JWKS URL (step  [3a](#3a-jwt-authentication) ), and if  **Internal Egress Allowlist**  is on, add  `login.windows.net`  to it there: it serves the same keys, and some networks allow one name but not the other. Otherwise check the URL for typos and the gateway's outbound HTTPS access |
+| AIRS AI Gateway 401 | Token is a Microsoft Graph token ( `api://`  scope missing in step  [4](#4-write-claude-codes-sign-in-settings) ), or a version 1 token (issuer  `https://sts.windows.net/…` : set  `requestedAccessTokenVersion`  in step  [2b](#2b-edit-the-app-manifest) ) |
+
+</Tab>
+<Tab title="Okta">
+
+| Symptom | Cause |
+|---|---|
+| Okta error page mentioning  `redirect_uri` | The sign-in redirect URI in step  [2b](#2b-create-the-app-integration)  does not match exactly. Its port must be the  `redirectPort`  in step  [4](#4-write-claude-codes-sign-in-settings) |
+| Okta  `invalid_scope` , "One or more scopes are not configured for the authorization server resource" | The  `scopes`  in step  [4](#4-write-claude-codes-sign-in-settings)  include one the authorization server does not define, such as  `completions.write` . Use  `openid profile` : the claim from step  [2d](#2d-add-the-claims-the-airs-ai-gateway-reads)  adds  `completions.write` |
+| Okta  `access_denied`  or  `no_matching_policy` | User not assigned to the app, or no access policy rule allows it (step  [2e](#2e-allow-the-app-to-get-tokens) ) |
+| Users have to sign in again at every token expiry | No refresh token: check the  **Refresh Token**  grant (step  [2b](#2b-create-the-app-integration) ) and that the access policy rule allows  `offline_access`  (step  [2e](#2e-allow-the-app-to-get-tokens) ) |
+| AIRS AI Gateway 401 | JWKS URL is for a different authorization server than the one issuing the token (step  [2a](#2a-choose-the-authorization-server) ) |
+
+</Tab>
+<Tab title="PingOne">
+
+| Symptom | Cause |
+|---|---|
+| PingOne error page mentioning  `redirect_uri` | The redirect URI in step  [2b](#2b-create-the-app)  does not match exactly. Its port must be the  `redirectPort`  in step  [4](#4-write-claude-codes-sign-in-settings) |
+| PingOne refuses the sign-in for some users | User is not in a group selected in step  [2d](#2d-assign-the-user-groups-to-the-app) |
+| PingOne error mentioning  `invalid_scope` | `completions.write`  is missing on the resource (step  [2a](#2a-create-the-resource-with-the-claims-and-scope) ) or not allowed for the app (step  [2c](#2c-allow-the-app-to-request-the-scopes) ) |
+| Users have to sign in again at every token expiry | No refresh token: check the  **Refresh Token**  grant (step  [2b](#2b-create-the-app) ) |
+| AIRS AI Gateway 401 | JWKS URL is from another PingOne environment or region (step  [2b](#2b-create-the-app) ) |
+| AIRS AI Gateway 403 | The sign-in settings do not request  `completions.write`  (step  [4](#4-write-claude-codes-sign-in-settings) ), or it is not allowed for the app (step  [2c](#2c-allow-the-app-to-request-the-scopes) ) |
+
+</Tab>
+</Tabs>
+
+Failed token validations are recorded in the AIRS AI Gateway audit logs. Background on the claims: *JWT Authentication* in the Prisma AIRS AI Gateway documentation.

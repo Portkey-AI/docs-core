@@ -1,0 +1,242 @@
+---
+title: "Inworld AI"
+description: "Use Inworld AI's Router, image, speech, and decisions models through Portkey's AI Gateway."
+---
+
+Portkey provides a robust and secure gateway to use [Inworld AI](https://inworld.ai) through a single, unified API. With Portkey you get routing, fallbacks, retries, caching, guardrails, observability, and cost tracking on every Inworld request, while your Inworld credentials stay securely stored in the [Model Catalog](/product/model-catalog).
+
+## Supported Endpoints
+
+| Endpoint | Portkey route | Streaming |
+|:---|:---|:---:|
+| [Chat Completions](/product/ai-gateway/chat-completions) | `POST /v1/chat/completions` | ✅ |
+| [Responses](/product/ai-gateway/responses-api) | `POST /v1/responses` | ✅ |
+| Responses (retrieve, delete, cancel, list input items) | `GET`/`DELETE` `/v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items` | — |
+| [Messages (Anthropic-compatible)](/product/ai-gateway/messages-api) | `POST /v1/messages` | ✅ |
+| [Decisions](/product/ai-gateway/decisions-api) | `POST /v1/decisions` | ❌ |
+| Image generation | `POST /v1/images/generations` | ✅ |
+| Image edits | `POST /v1/images/edits` | — |
+| Text to speech | `POST /v1/audio/speech` | ✅ |
+
+<Note>
+  Embeddings, legacy text completions, model listing, and image variations are not supported for Inworld.
+</Note>
+
+## Add Provider in Model Catalog
+
+1. Go to [**Model Catalog → Add Provider**](https://app.portkey.ai/model-catalog/providers).
+2. Select **Inworld AI**.
+3. Enter your Inworld API key.
+4. Name your provider (e.g., `inworld`).
+
+<Note>
+  Inworld authenticates with an HTTP Basic credential. Paste your Inworld API key as shown in the Inworld portal. Portkey sends it as `Authorization: Basic <key>`, and a leading `Basic ` prefix, if you include one, is not doubled.
+</Note>
+
+<Card title="Complete Setup Guide" icon="book" href="/product/model-catalog">
+  See all setup options and detailed configuration instructions
+</Card>
+
+## Model Names
+
+Inworld model IDs are namespaced by publisher, and the Router also accepts third-party models. Pass the ID exactly as Inworld lists it in `model`, and select the provider with the `x-portkey-provider` header (or the `provider` SDK option) set to `@your-provider-slug`:
+
+| Model ID | Used with |
+|:---|:---|
+| `inworld/models/gemma-4-26b-a4b-it` | Chat Completions, Responses |
+| `anthropic/claude-haiku-5-5` | Messages |
+| `typesafe/jev-1.13` | Decisions |
+| `meta/muse-image-1.0` | Image generation |
+
+Replace `@inworld` in the examples with the slug you chose in the Model Catalog.
+
+## Chat Completions
+
+<CodeGroup>
+```python Python icon="python"
+from portkey_ai import Portkey
+
+portkey = Portkey(
+    api_key="PORTKEY_API_KEY",
+    provider="@inworld"
+)
+
+response = portkey.chat.completions.create(
+    model="inworld/models/gemma-4-26b-a4b-it",
+    messages=[{"role": "user", "content": "Hi"}]
+)
+
+print(response.choices[0].message.content)
+```
+
+```js Javascript icon="square-js"
+import Portkey from 'portkey-ai'
+
+const portkey = new Portkey({
+    apiKey: "PORTKEY_API_KEY",
+    provider: "@inworld"
+})
+
+const response = await portkey.chat.completions.create({
+    model: "inworld/models/gemma-4-26b-a4b-it",
+    messages: [{ role: "user", content: "Hi" }]
+})
+
+console.log(response.choices[0].message.content)
+```
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @inworld" \
+  -d '{
+    "model": "inworld/models/gemma-4-26b-a4b-it",
+    "messages": [{ "role": "user", "content": "Hi" }]
+  }'
+```
+</CodeGroup>
+
+### Inworld-specific parameters
+
+Portkey forwards these Inworld Router fields as-is, in addition to the standard OpenAI parameters: `session`, `web_search`, `compression`, `cache_control`, `image_config`, `top_k`, `min_p`, `repetition_penalty`, and `extra_body`.
+
+Use `extra_body` for Router options that have no top-level field, such as reasoning effort:
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @inworld" \
+  -d '{
+    "model": "inworld/models/gemma-4-26b-a4b-it",
+    "messages": [{ "role": "user", "content": "hi" }],
+    "stream": true,
+    "extra_body": {
+      "reasoning": { "effort": "medium" }
+    }
+  }'
+```
+
+## Responses API
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/responses \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @inworld" \
+  -d '{
+    "model": "inworld/models/gemma-4-26b-a4b-it",
+    "input": "Hi",
+    "stream": true
+  }'
+```
+
+Inworld serves the Responses API natively. In addition to the standard fields, Portkey forwards the Router fields `models`, `ignore`, `sort`, `provider`, `fallback`, `session`, `web_search`, and `extra_body`. Stored responses can be retrieved, cancelled, deleted, and have their input items listed through the matching `/v1/responses/{id}` routes.
+
+## Messages API
+
+Call Inworld with the Anthropic Messages format. This also lets tools like Claude Code route through Portkey to Inworld.
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/messages \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @inworld" \
+  -H "anthropic-version: 2023-06-01" \
+  -d '{
+    "model": "anthropic/claude-haiku-5-5",
+    "max_tokens": 100,
+    "messages": [{ "role": "user", "content": "Hi" }]
+  }'
+```
+
+Besides the Anthropic fields, Portkey forwards the Router fields `models`, `sort`, `ignore`, `reasoning`, `prompt_variables`, `session`, and `extra_body`. The Anthropic fields `top_k`, `service_tier`, `mcp_servers`, and `container` are not forwarded.
+
+## Decisions
+
+Inworld hosts TypeSafe's Jev models, which return a typed judgment (a probability, a choice, or a score) instead of generated text.
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/decisions \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @inworld" \
+  -d '{
+    "model": "typesafe/jev-1.13",
+    "state": "Help! My payouts have been failing for 3 days.",
+    "questions": {
+      "is_urgent": {
+        "type": "noul",
+        "instructions": "Does this convey urgency?"
+      },
+      "department": {
+        "type": "choice",
+        "instructions": "Which team should handle this?",
+        "criteria": {
+          "billing": "Payments, refunds",
+          "technical": "Bugs, outages",
+          "sales": "Pricing, upgrades"
+        }
+      }
+    }
+  }'
+```
+
+Both the Jev shape (`state` and a `questions` map) and the OpenAI shape (`input` and a `questions` array) are accepted. See the [Decisions API](/product/ai-gateway/decisions-api) for the full request and response format.
+
+<Note>
+  `/v1/decisions` does not support streaming. Usage is reported as input tokens only.
+</Note>
+
+## Image Generation
+
+```sh cURL icon="square-terminal"
+curl https://api.portkey.ai/v1/images/generations \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $PORTKEY_API_KEY" \
+  -H "x-portkey-provider: @inworld" \
+  -d '{
+    "model": "meta/muse-image-1.0",
+    "prompt": "A ceramic teapot, product photo",
+    "output_format": "png"
+  }'
+```
+
+Supported parameters: `model`, `prompt`, `n`, `size`, `output_format`, `quality`, `background`, `moderation`, `response_format`, `stream`, `user`, and `safety_identifier`.
+
+Image edits (`/v1/images/edits`) are sent as `multipart/form-data`. Chat Completions can also return images through the `image_config` parameter.
+
+Inworld bills images per image returned, so cost is calculated from the number of generated images rather than tokens.
+
+## Text to Speech
+
+Use `/v1/audio/speech` with `model` and `voice` (both required, and passed as Inworld IDs), plus `input`. Optional fields are `instructions` and `stream_format`. Portkey does not fill in OpenAI default model or voice names.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Fallbacks" icon="arrow-rotate-left" href="/product/ai-gateway/fallbacks">
+    Set up fallbacks between Inworld and other providers
+  </Card>
+  <Card title="Gateway Configs" icon="gear" href="/product/ai-gateway/configs">
+    Add retries, load balancing, and caching
+  </Card>
+  <Card title="Tracing" icon="chart-line" href="/product/observability/traces">
+    Trace your Inworld requests
+  </Card>
+  <Card title="Add Metadata" icon="tags" href="/product/observability/metadata">
+    Add metadata to your Inworld requests
+  </Card>
+</CardGroup>
+
+For complete SDK documentation:
+
+<Card title="SDK Reference" icon="code" href="/api-reference/sdk/list">
+  Complete Portkey SDK documentation
+</Card>
+
+
+import PrismaAirsCta from "/snippets/prisma-airs-cta.mdx";
+
+<PrismaAirsCta />
