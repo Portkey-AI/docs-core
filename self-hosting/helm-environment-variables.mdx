@@ -1,0 +1,430 @@
+---
+title: "Helm Environment Variables"
+sidebarTitle: "Environment Variables"
+description: "Reference for environment variables supported by the AI Gateway Helm chart (gateway and data service containers)."
+---
+
+Reference of environment variables you can configure on the **Portkey Enterprise AI Gateway** Helm chart.
+
+<Info>
+This reference was verified against gateway image `2.34.2`, data service `1.10.3`, and the AIRS Gateway Helm chart `1.3.0`. On `portkey-ai/gateway` deployments, confirm chart-specific defaults such as `ALBUS_BASEPATH`, `CONTROL_PLANE_BASEPATH`, and `SERVICE_NAME` against your deployment guide or generated `values.yaml`.
+</Info>
+
+- **222** gateway variables
+- **24** data-service-only variables
+- **7** variables introduced in gateway image `2.37.0`
+
+Badges in the **Variable** column:
+
+- *(sensitive)* — contains a credential, key, or secret; store it in a Kubernetes Secret instead of plaintext values.
+- *(platform)* — typically injected automatically by AWS, Azure, or GCP rather than set manually.
+
+## How to set them
+
+The chart has no fixed allowlist. Any key under `environment.data` is passed to the gateway container. Quote every value so Helm keeps booleans and numbers as strings.
+
+```yaml
+environment:
+  data:
+    PORTKEY_CLIENT_AUTH: "<client auth key>"
+    ORGANISATIONS_TO_SYNC: "<organisation uuid>"
+    REQUEST_TIMEOUT: "60000"          # quote every value
+
+dataservice:
+  deployment:
+    extraEnv:                         # for anything marked "No" under "Reaches data service"
+      - name: HTTPS_PROXY
+        value: "http://proxy.internal:3128"
+```
+
+## Important caveats
+
+- **Data service propagation:** the data service container only receives variables marked **Yes** under **Reaches data service** (some under a different name). Repeat anything else under `dataservice.deployment.extraEnv` if the data service needs it. **No** means the chart does not pass it automatically — it does not necessarily mean the data service ignores it.
+- **Regional endpoints:** override `ALBUS_BASEPATH` and verify `CONTROL_PLANE_BASEPATH` for your control plane region (for example, `https://aws-cp.portkey.ai/albus` and `https://aws-cp.portkey.ai/api/v1` on dedicated AWS control planes). The `2.34.2` image defaults point to US hosts.
+- **Existing Kubernetes Secret:** set `environment.create: false` and `environment.existingSecret`, and list every key in `environment.secretKeys`. Keys omitted from `secretKeys` are not passed to the container.
+- **Do not use `commonEnv`:** despite its name, `commonEnv` does not reach the gateway or data service containers in the tested chart render.
+- **Set each variable once:** do not put the same variable in both `environment.data` and `extraEnv`, or it is rendered twice.
+- **File-path resolution:** for most variables, if the value is a path to an existing file on disk, the gateway replaces it with the file's contents.
+
+Related guides: [Enterprise Architecture](/self-hosting/hybrid-deployments/architecture), [EKS Deployment](/self-hosting/hybrid-deployments/aws/eks), [Cache Behavior](/self-hosting/cache-behavior), and [Prometheus Metrics](/self-hosting/prometheus-metrics).
+
+## Required
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `PORTKEY_CLIENT_AUTH` *(sensitive)* | none (install fails without it) | Token the gateway uses to sync with the management plane. | Yes |
+| `ORGANISATIONS_TO_SYNC` | none (install fails without it) | Organisation UUID(s) to sync, comma-separated. Also limits which organisations this gateway accepts. | Yes |
+
+## Core server and management plane
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `SERVICE_NAME` | `airsgateway` | Service name. | No |
+| `PORT` | `8787` | LLM gateway port. Keep the chart's service/probe ports in line if you change it. | No |
+| `MCP_PORT` | `8788` | MCP gateway port. | No |
+| `SERVER_MODE` | `all` | all = LLM + MCP. mcp = MCP only. unified = both in unified mode. Empty = LLM only. | No |
+| `MCP_GATEWAY_BASE_URL` | empty | Public URL of the MCP gateway. Used for OAuth callbacks and MCP tool calls. | No |
+| `ALBUS_BASEPATH` | `https://mp.us.prod.airs-gw.portkey.ai/api` | Management plane API URL. Defaults to the US AIRS host in image 2.34.2; override it for your control plane region. | Yes, as `ALBUS_ENDPOINT` |
+| `CONTROL_PLANE_BASEPATH` | `https://aigw.portkey.ai/v1` | Control plane gateway URL. Override it to match your control plane region. | No |
+| `DATASERVICE_BASEPATH` | set by the chart when the data service is enabled | Data service URL. Normally leave alone. | No |
+
+## Log store
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `LOG_STORE` | control_plane | Where request/response logs go: control_plane, s3, s3_custom, s3_assume, wasabi, gcs, gcs_assume, azure, netapp, mongo. | Yes |
+| `LOG_STORE_FILE_PATH_FORMAT` | v2 (set by the chart) | Folder layout for log files: v1 or v2. | No |
+| `LOG_STORE_REGION` | none | Bucket region. | Yes |
+| `LOG_STORE_GENERATIONS_BUCKET` | none | Bucket name. | Yes |
+| `LOG_STORE_ACCESS_KEY` *(sensitive)* | none | Bucket access key. | Yes |
+| `LOG_STORE_SECRET_KEY` *(sensitive)* | none | Bucket secret key. | Yes |
+| `LOG_STORE_BASEPATH` | none | Custom host for S3-compatible storage. | Yes |
+| `LOG_STORE_AWS_ROLE_ARN` | none | Role to assume for the bucket. | Yes |
+| `LOG_STORE_AWS_EXTERNAL_ID` | none | External ID for that role. | Yes |
+| `LOG_STORE_OBJECT_LOCK_RETENTION_ENABLED` | off | true = send the checksum header that buckets with Object Lock need. | No |
+| `LOG_STORE_CONNECTION_FAILURE_THRESHOLD` | 5 | Failures before the gateway pauses writes to the log store. | No |
+| `LOG_STORE_CONNECTION_BACKOFF_MS` | 60000 | How long that pause lasts. | No |
+| `LOG_STORE_CONNECTION_TIMEOUT_MS` | 15000 | Timeout per log store call. | No |
+| `MONGO_DB_CONNECTION_URL` *(sensitive)* | none | MongoDB connection string (LOG_STORE=mongo). | No |
+| `MONGO_DATABASE` | none | MongoDB database. | No |
+| `MONGO_COLLECTION_NAME` | none | MongoDB collection for logs. | No |
+| `MONGO_GENERATION_HOOKS_COLLECTION_NAME` | none | MongoDB collection for guardrail results. | No |
+
+## S3 encryption
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `SSE_ENCRYPTION_TYPE` | none | S3 server-side encryption type, for example aws:kms. | No |
+| `KMS_KEY_ID` | none | KMS key. | No |
+| `KMS_BUCKET_KEY_ENABLED` | none | Use an S3 bucket key. | No |
+| `KMS_ENCRYPTION_CONTEXT` | none | KMS encryption context. | No |
+| `KMS_ENCRYPTION_ALGORITHM` | none | Algorithm for customer-provided keys. | No |
+| `KMS_ENCRYPTION_CUSTOMER_KEY` *(sensitive)* | none | Customer-provided key. | No |
+| `KMS_ENCRYPTION_CUSTOMER_KEY_MD5` | none | MD5 of the customer-provided key. | No |
+
+## Azure storage and Azure sign-in
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `AZURE_STORAGE_ACCOUNT` | none | Storage account name. | Yes |
+| `AZURE_STORAGE_KEY` *(sensitive)* | none | Storage account key. | Yes |
+| `AZURE_STORAGE_CONTAINER` | none | Storage container. | Yes |
+| `AZURE_AUTH_MODE` | none | workload, managed or entra. | Yes |
+| `AZURE_ENTRA_CLIENT_ID` | none | Entra app client ID. | Yes |
+| `AZURE_ENTRA_CLIENT_SECRET` *(sensitive)* | none | Entra app secret. | Yes |
+| `AZURE_ENTRA_TENANT_ID` | none | Entra tenant ID. | Yes |
+| `AZURE_MANAGED_CLIENT_ID` | none | Managed identity client ID. | Yes |
+| `AZURE_MANAGED_VERSION` | 2018-02-01 | Managed identity API version. | No |
+| `AZURE_WORKLOAD_CLIENT_ID` | none | Workload identity client ID. | No |
+| `AZURE_WORKLOAD_TENANT_ID` | none | Workload identity tenant ID. | No |
+| `AZURE_AUTHORITY_HOST` *(platform)* | usually injected by Azure | Microsoft sign-in host. Only Microsoft hosts are accepted. | No |
+| `AZURE_TENANT_ID` *(platform)* | usually injected by Azure | Tenant ID from the platform. | No |
+| `AZURE_CLIENT_ID` *(platform)* | usually injected by Azure | Client ID from the platform. | No |
+| `AZURE_FEDERATED_TOKEN_FILE` *(platform)* | usually injected by Azure | Workload identity token file. | No |
+| `IDENTITY_ENDPOINT` *(platform)* | usually injected by Azure | Managed identity endpoint. | No |
+| `IDENTITY_HEADER` *(sensitive)* *(platform)* | usually injected by Azure | Managed identity header. | No |
+
+## Analytics store
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `ANALYTICS_STORE` | control_plane | Where analytics go: control_plane or clickhouse. Other values were not checked. | Yes |
+| `ANALYTICS_STORE_ENDPOINT` | none | ClickHouse host. | Yes |
+| `ANALYTICS_STORE_PORT` | none | ClickHouse port. | No |
+| `ANALYTICS_STORE_USER` | none | ClickHouse user. | Yes |
+| `ANALYTICS_STORE_PASSWORD` *(sensitive)* | none | ClickHouse password. | Yes |
+| `ANALYTICS_LOG_TABLE` | generations | Main log table. | Yes |
+| `ANALYTICS_FEEDBACK_TABLE` | none | Feedback table. | No |
+| `ANALYTICS_GENERATION_HOOKS_TABLE` | generation_hooks | Guardrail results table. | No |
+| `ANALYTICS_REPLICATION_ENABLED` | none | Turns on writes to replica stores. | No |
+| `ANALYTICS_REPLICA_ENDPOINTS` *(sensitive)* | none | Replica endpoints. | No |
+| `ANALYTICS_REPLICA_WRITE_PREFIX` | none | Prefix for replica writes. | No |
+
+## Redis cache
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `CACHE_STORE` | redis | redis, azure-redis, aws-elastic-cache, gcp-memory-store or memory. Normally set through redis.external.* in values.yaml. | Yes |
+| `REDIS_URL` *(sensitive)* | built-in Redis | Redis URL. Normally set through redis.external.*. | Yes |
+| `REDIS_TLS_ENABLED` | false | TLS to Redis. | Yes |
+| `REDIS_MODE` | standalone | standalone or cluster. | Yes |
+| `REDIS_USERNAME` | none | Redis user. | Yes |
+| `REDIS_PASSWORD` *(sensitive)* | none | Redis password. | Yes |
+| `REDIS_PORT` | none | Redis port. | Yes |
+| `REDIS_TLS_CERTS` | none | Path to the CA file for Redis TLS. Mount the file too. | Yes |
+| `REDIS_SCALE_READS` | off | true = send reads to replicas. The code returns early for AWS IAM and GCP workload sign-in, so it has no effect there. | Yes |
+| `REDIS_CLUSTER_ENDPOINTS` | none | Fixed list of cluster endpoints. | Yes |
+| `REDIS_CLUSTER_DISCOVERY_URL` | none | URL that returns cluster endpoints. | Yes |
+| `REDIS_CLUSTER_DISCOVERY_AUTH` *(sensitive)* | none | Auth for that discovery URL. | Yes |
+| `AZURE_REDIS_AUTH_MODE` | none | password, managed, entra or workload. | Yes |
+| `AZURE_REDIS_ENTRA_CLIENT_ID` | none | Entra client ID for Redis. | Yes |
+| `AZURE_REDIS_ENTRA_CLIENT_SECRET` *(sensitive)* | none | Entra secret for Redis. | Yes |
+| `AZURE_REDIS_ENTRA_TENANT_ID` | none | Entra tenant for Redis. | Yes |
+| `AZURE_REDIS_MANAGED_CLIENT_ID` | none | Managed identity for Redis. | Yes |
+| `AZURE_REDIS_WORKLOAD_CLIENT_ID` | none | Workload identity client for Redis. | No |
+| `AZURE_REDIS_WORKLOAD_TENANT_ID` | none | Workload identity tenant for Redis. | No |
+| `AWS_REDIS_AUTH_MODE` | none | iam = IAM sign-in to ElastiCache. Forces TLS on. | Yes |
+| `AWS_REDIS_CLUSTER_NAME` | none | ElastiCache cluster name. | Yes |
+| `AWS_REDIS_REGION` | none | ElastiCache region. | Yes |
+| `AWS_REDIS_ASSUME_ROLE_ARN` | none | Role to assume for ElastiCache. | Yes |
+| `AWS_REDIS_ROLE_EXTERNAL_ID` | none | External ID for that role. | Yes |
+| `GCP_REDIS_AUTH_MODE` | none | workload = workload identity sign-in to Memorystore. | No |
+
+## Separate Redis for background workers
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `REDIS_WORKERS_URL` *(sensitive)* | main Redis | Full URL of a separate Redis for workers. | No |
+| `REDIS_WORKERS_HOST` | none | Host, instead of a URL. | No |
+| `REDIS_WORKERS_PORT` | 6379 | Port. | No |
+| `REDIS_WORKERS_USERNAME` | none | User. | No |
+| `REDIS_WORKERS_PASSWORD` *(sensitive)* | none | Password. | No |
+| `REDIS_WORKERS_TLS_ENABLED` | same as main Redis | TLS on or off. | No |
+| `REDIS_WORKERS_TLS_CERTS` | same as main Redis | CA file path. | No |
+| `REDIS_WORKERS_AUTH_MODE` | none | Sign-in mode. | No |
+| `REDIS_WORKERS_AWS_CLUSTER_NAME` | none | ElastiCache cluster name. | No |
+
+## AWS and Bedrock
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `AWS_ASSUME_ROLE_ACCESS_KEY_ID` *(sensitive)* | none | Key used to assume customer roles (Bedrock and others). | No |
+| `AWS_ASSUME_ROLE_SECRET_ACCESS_KEY` *(sensitive)* | none | Secret for that key. | No |
+| `AWS_ASSUME_ROLE_REGION` | pod region, then us-east-1 | Region for the assume-role call. | No |
+| `AWS_ASSUME_ROLE_SOURCE_ARN` | none | Intermediate role to assume first. | No |
+| `AWS_ASSUME_ROLE_SOURCE_EXTERNAL_ID` | none | External ID for the intermediate role. | No |
+| `AWS_BEDROCK_STS_SESSION_TAGS_ENABLED` | off | Adds session tags to Bedrock assume-role calls. | No |
+| `AWS_ENDPOINT_DOMAIN` | `amazonaws.com` | AWS domain, for example for the China region. | No |
+| `AWS_IMDS_V1` | unset | Any value makes the gateway use the older IMDSv1 metadata service. | No |
+| `AWS_ACCESS_KEY_ID` *(sensitive)* *(platform)* | standard AWS | Standard AWS access key. | No |
+| `AWS_SECRET_ACCESS_KEY` *(sensitive)* *(platform)* | standard AWS | Standard AWS secret key. | No |
+| `AWS_SESSION_TOKEN` *(sensitive)* *(platform)* | standard AWS | Standard AWS session token. | No |
+| `AWS_REGION` *(platform)* | standard AWS | Region. | No |
+| `AWS_DEFAULT_REGION` *(platform)* | standard AWS | Fallback region. | No |
+| `AWS_ROLE_ARN` *(platform)* | injected by IRSA | Pod role. | No |
+| `AWS_WEB_IDENTITY_TOKEN_FILE` *(platform)* | injected by IRSA | Pod role token file. | No |
+| `AWS_PROFILE` *(platform)* | standard AWS | AWS profile name. | No |
+| `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` *(platform)* | injected by ECS | Container credentials path. | No |
+| `AWS_CONTAINER_CREDENTIALS_FULL_URI` *(platform)* | injected by EKS Pod Identity or ECS | Container credentials URL. | No |
+| `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` *(platform)* | injected by EKS Pod Identity | Token file for container credentials. | No |
+| `ECS_CONTAINER_METADATA_URI` *(platform)* | injected by ECS | ECS metadata address. | No |
+| `ECS_CONTAINER_METADATA_URI_V4` *(platform)* | injected by ECS | ECS metadata address, version 4. | No |
+
+## Google Cloud and Vertex
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `GCP_AUTH_MODE` | none | workload = use workload identity. | No |
+| `GCP_WIF_AUDIENCE` | none | Workload identity federation audience. | No |
+| `GCP_WIF_SERVICE_ACCOUNT_EMAIL` | none | Service account to act as. | No |
+| `METADATA_MAP_KEY_PREFIX` | `pk_gateway_` | Prefix for the metadata labels sent to Vertex. | No |
+
+## Network, proxy and TLS
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `HTTP_PROXY` | none | Outbound HTTP proxy. | No |
+| `HTTPS_PROXY` | none | Outbound HTTPS proxy. | No |
+| `NO_PROXY` | none | Hosts that skip the proxy. | No |
+| `PROXY_CONNECT_HEADERS` *(sensitive)* | none | Extra headers for the proxy connection. | No |
+| `MAX_PROXY_CONNECT_AGENTS` | 256 | Maximum proxy agents kept. | No |
+| `PROXY_CONNECT_AGENT_CONNECTIONS` | 10 | Connections per proxy agent. | No |
+| `TRUSTED_CUSTOM_HOSTS` | built-in provider hosts | Private hosts the gateway may call. Comma-separated, `*.example.com` allowed. Adds to the built-in list, does not replace it. | No |
+| `REQUEST_TIMEOUT` | no limit set | Timeout for outbound LLM requests, in ms. | No |
+| `TLS_KEY` *(sensitive)* | none | TLS private key. Set together with the cert. | No |
+| `TLS_CERT` | none | TLS certificate. | No |
+| `TLS_CA` | none | CA certificate. | No |
+| `TLS_KEY_PATH` | none | File path version of TLS_KEY. | No |
+| `TLS_CERT_PATH` | none | File path version of TLS_CERT. | No |
+| `TLS_CA_PATH` | none | File path version of TLS_CA. | No |
+| `NODE_EXTRA_CA_CERTS` | none | Standard Node.js setting: path to extra CA certificates. | No |
+
+## CORS
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `ENABLE_CORS` | off | true turns on CORS for the LLM gateway. | No |
+| `CORS_ALLOWED_ORIGINS` | none | Allowed origins. | No |
+| `CORS_ALLOWED_HEADERS` | * | Allowed headers. | No |
+| `CORS_ALLOWED_EXPOSE_HEADERS` | * | Exposed headers. | No |
+| `CORS_ALLOWED_METHODS` | * | Allowed methods. | No |
+| `ENABLE_MCP_CORS` | on | false turns off CORS for the MCP gateway. | No |
+| `MCP_CORS_ALLOWED_ORIGINS` | * | Allowed origins. | No |
+| `MCP_CORS_ALLOWED_METHODS` | GET,POST,DELETE | Allowed methods. | No |
+| `MCP_CORS_ALLOWED_HEADERS` | Content-Type, Authorization, mcp-session-id, mcp-protocol-version | Allowed headers. | No |
+| `MCP_CORS_ALLOWED_EXPOSE_HEADERS` | mcp-session-id, WWW-Authenticate | Exposed headers. | No |
+
+## Headers, metadata and privacy
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `FORWARD_HEADERS` | none | Request headers to pass to the provider, comma-separated. | No |
+| `ALLOW_PORTKEY_HEADERS_FORWARDING` | false | Also allow gateway headers to be passed on. | No |
+| `HEADERS_TO_METADATA` | none | Request headers to copy into log metadata, comma-separated. | No |
+| `ORGANISATION_HEADERS_TO_MASK` | none | Headers to mask in logs, comma-separated. | No |
+
+## Limits and policy
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `MAX_JSON_PAYLOAD_SIZE_IN_MB` | no limit | Largest JSON request body, in MB. Larger requests get a 413. | No |
+| `CUSTOM_HOST_MAX_RESPONSE_BYTES` | 50 MB | Largest response from a custom host. | No |
+| `PLUGIN_MAX_RESPONSE_BYTES` | 10 MB | Largest response from a guardrail plugin. | No |
+| `MAX_ROOT_CONFIG_TARGETS` | 100 | Targets allowed at the top level of a config. | No |
+| `MAX_NESTED_CONFIG_TARGETS` | 50 | Targets allowed at nested levels. | No |
+| `MAX_CONDITIONAL_ROOT_CONFIG_TARGETS` | 1000 | Targets allowed for conditional routing at the top level. | No |
+| `BLOCK_INLINE_CONFIG` | off | true blocks configs sent inline in a request. It can only tighten the policy. | No |
+| `SKIP_DATAPLANE_CONFIG_CHECK` | off | true allows more than one target on file, batch and fine-tuning calls. | No |
+| `DISABLE_TIKTOKEN` | off | true estimates tokens as characters / 4 when the provider returns no count. Saves CPU, less exact. | No |
+
+## JWT sign-in
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `JWT_ENABLED` | off | ON turns on JWT checks inside the gateway. | No |
+| `JWT_LOCAL_AUTH_DEFAULT_SCOPES` | none | Scopes used when the token has none. | No |
+| `JWT_PREFER_USER_WORKSPACE_RESOLUTION` | off | ON uses the user's own workspace before the defaults. | No |
+| `JWT_JIT_USER_ACCESS` | off | ON admits a user who fails the workspace check as a service key, instead of a 403. | No |
+| `JWT_PRIVATE_KEY` *(sensitive)* | none | RS256 private key (PEM) used to sign the user identity passed to MCP servers. | No |
+
+## MCP gateway
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `MCP_REQUEST_TIMEOUT_MS` | 60000 | Timeout for calls to MCP servers. A server's own timeout wins. | No |
+| `MCP_ADMIN_ROUTES_ENABLED` | false | Turns on the MCP admin routes. | No |
+| `MCP_POOL_ENABLED` | true | Reuse connections to MCP servers. | No |
+| `MCP_POOL_MAX_IDLE_MS` | 300000 | Close a connection after this idle time. | No |
+| `MCP_POOL_MAX_LIFETIME_MS` | 600000 | Longest life of a connection. | No |
+| `MCP_POOL_CLEANUP_INTERVAL_MS` | 60000 | How often old connections are cleaned up. | No |
+| `MCP_POOL_MAX_CONNECTIONS` | 1000 | Maximum connections in the pool. | No |
+| `MCP_POOL_TOKEN_EXPIRY_BUFFER_MS` | 300000 | Drop a connection this long before its token expires. | No |
+| `MCP_ORGANISATION_ID` | none | Fixed organisation for the MCP gateway. | No |
+| `MCP_WORKSPACE_ID` | none | Fixed workspace for the MCP gateway. | No |
+| `SERVERS_CONFIG_PATH` | `./data/servers.json` | Path to a local MCP server list. | No |
+
+## Prisma AIRS guardrail and signals
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `AIRS_URL` | `https://service.api.aisecurity.paloaltonetworks.com` | Prisma AIRS scan endpoint. Change it for other regions. | No |
+| `AIRS_API_KEY` *(sensitive)* | none | Used when the guardrail has no key of its own. With no key at all, traffic is let through with an error. | No |
+| `SIGNALS_DISABLED` | off | true turns off signals. | No |
+| `SIGNALS_SPAN_TIMEOUT_MS` | 5000 (max 30000) | Time allowed for signals on a request. | No |
+| `SIGNALS_BATCH_MAX_SIGNALS` | 6 | Signals per batch. | No |
+
+## Semantic cache
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `VECTOR_STORE` | none | milvus or pinecone. | No |
+| `VECTOR_STORE_ADDRESS` | none | Vector store address. | No |
+| `VECTOR_STORE_API_KEY` *(sensitive)* | none | Vector store key. | No |
+| `VECTOR_STORE_COLLECTION_NAME` | none | Collection or index name. | No |
+| `SEMANTIC_CACHE_EMBEDDING_PROVIDER` | `openai` | Embedding provider. | No |
+| `SEMANTIC_CACHE_EMBEDDINGS_URL` | `https://api.openai.com/v1/embeddings` | Embedding endpoint. | No |
+| `SEMANTIC_CACHE_EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model. | No |
+| `SEMANTIC_CACHE_EMBEDDING_API_KEY` *(sensitive)* | falls back to OPENAI_API_KEY | Embedding key. | No |
+| `OPENAI_API_KEY` *(sensitive)* | none | Fallback for the embedding key. | No |
+| `SEMANTIC_CACHE_EMBEDDING_DIMENSIONS` | 1536 | Embedding size. | No |
+| `SEMANTIC_CACHE_SIMILARITY_THRESHOLD` | 0.95 | How close a match must be. | No |
+
+## Prometheus metrics
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `ENABLE_PROMETHEUS` | on | false turns off /metrics. | No |
+| `PROMETHEUS_PUSH_ENABLED` | off | true pushes metrics. The gateway will not start unless the two settings below are also set. | No |
+| `PROMETHEUS_GATEWAY_URL` | none | Push gateway URL. | No |
+| `PROMETHEUS_GATEWAY_AUTH` *(sensitive)* | none | Push gateway auth. | No |
+| `PROMETHEUS_INCLUDE_MODEL_LABEL` | false | Add a model label. | No |
+| `PROMETHEUS_INCLUDE_METADATA_LABELS` | false | Add metadata labels. | No |
+| `PROMETHEUS_LABELS_METADATA_ALLOWED_KEYS` | none | Metadata keys allowed as labels, comma-separated. | No |
+| `PROMETHEUS_EXTRA_LABELS` | none | Extra labels: apiKeyName, configName, workspaceSlug. | No |
+| `PROMETHEUS_HISTOGRAM_BUCKETS` | built-in | Custom latency buckets. | No |
+| `PROMETHEUS_HTTP_DURATION_BUCKETS` | built-in | Custom HTTP duration buckets. | No |
+| `PROMETHEUS_GC_BUCKETS` | built-in | Custom garbage-collection buckets. | No |
+
+## OpenTelemetry
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `OTEL_PUSH_ENABLED` | off | true exports analytics over OTLP. | No |
+| `OTEL_ENDPOINT` | none | OTLP endpoint. | No |
+| `OTEL_EXPORTER_OTLP_HEADERS` *(sensitive)* | none | Headers as key=value, comma-separated. | No |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | not confirmed | http/json or http/protobuf. Other values are ignored. | No |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | 10000 | Export timeout in ms. | No |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | Extra attributes as key=value, comma-separated. | No |
+| `OTEL_SERVICE_NAME` | none | Service name in telemetry. | No |
+| `EXPERIMENTAL_GEN_AI_OTEL_TRACES_ENABLED` | off | true exports Gen AI traces (experimental). | No |
+| `EXPERIMENTAL_GEN_AI_OTEL_EXPORTER_OTLP_ENDPOINT` | none | Endpoint for those traces. | No |
+| `EXPERIMENTAL_GEN_AI_OTEL_EXPORTER_OTLP_HEADERS` *(sensitive)* | none | Headers for those traces. | No |
+| `EXPERIMENTAL_GEN_AI_OTEL_RESOURCE_ATTRIBUTES` | none | Extra attributes for those traces. | No |
+
+## Gateway application logs
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `LOG_LEVEL` | error in production | Application log level. | No |
+| `LOG_TIMESTAMP` | on | false removes timestamps from logs. | No |
+| `LOG_COLORS` | off in production | Coloured logs. Has no effect in production mode, which is the image default. | No |
+| `RUST_LOG` | off | Log level for the Rust parts. | No |
+| `LOKI_PUSH_ENABLED` | off | true pushes logs to Loki. The gateway will not start unless the two settings below are also set. | No |
+| `LOKI_HOST` | none | Loki host. | No |
+| `LOKI_AUTH` *(sensitive)* | none | Loki auth. | No |
+
+## Model pricing and air-gapped installs
+
+| Variable | Default | What it does | Reaches data service |
+| :--- | :--- | :--- | :--- |
+| `CONFIG_READER_PATH` | `https://api.portkey.ai/model-configs` | Where model and pricing data is read from. | No |
+| `MODEL_CONFIGS_PROXY_FETCH_ENABLED` | true | Fetch model and pricing data through the proxy path. | No |
+
+## Data service only
+
+The gateway does not use these variables. Set them under `dataservice.deployment.extraEnv`, not `environment.data`.
+
+| Variable | Default | What it does |
+| :--- | :--- | :--- |
+| `DATA_EXPORT_LOG_STORE` | same as LOG_STORE | Separate store for log exports. |
+| `DATA_EXPORT_LOG_STORE_BUCKET` | none | Export bucket. Needed when DATA_EXPORT_LOG_STORE is set. |
+| `DATA_EXPORT_LOG_STORE_REGION` | none | Export bucket region. |
+| `DATA_EXPORT_LOG_STORE_ACCESS_KEY` *(sensitive)* | none | Export access key. |
+| `DATA_EXPORT_LOG_STORE_SECRET_KEY` *(sensitive)* | none | Export secret key. |
+| `DATA_EXPORT_LOG_STORE_BASEPATH` | none | Custom host for the export store. |
+| `DATA_EXPORT_LOG_STORE_AWS_ROLE_ARN` | none | Role to assume for exports. |
+| `DATA_EXPORT_LOG_STORE_AWS_EXTERNAL_ID` | none | External ID for that role. |
+| `DATA_EXPORT_AZURE_AUTH_MODE` | none | Azure sign-in mode. Use this or the storage key. |
+| `DATA_EXPORT_AZURE_STORAGE_ACCOUNT` | none | Azure account for exports. |
+| `DATA_EXPORT_AZURE_STORAGE_CONTAINER` | none | Azure container for exports. |
+| `DATA_EXPORT_AZURE_STORAGE_KEY` *(sensitive)* | none | Azure key for exports. |
+| `DATA_EXPORT_GCP_AUTH_MODE` | none | Google sign-in mode for exports. |
+| `FILES_STORAGE_BUCKET` | falls back to other buckets | Bucket for fine-tune and batch files. |
+| `FINETUNES_BUCKET` | falls back to other buckets | Bucket for fine-tunes. |
+| `FINETUNES_AWS_ROLE_ARN` | AWS_ROLE_ARN | Role for Bedrock fine-tunes. |
+| `LOG_EXPORTS_BUCKET` | falls back to other buckets | Bucket for log exports. |
+| `BATCH_STATUS_CHECK_INTERVAL` | 10000 | How often batch status is checked, in ms. Cannot go below 10000. |
+| `FINETUNE_STATUS_CHECK_INTERVAL` | 10000 | How often fine-tune status is checked, in ms. |
+| `LOG_EXPORT_STALL_CHECK_INTERVAL` | 300000 | How often stuck exports are checked, in ms. |
+| `BULL_BOARD_ENABLED` | off | true turns on the job queue dashboard. |
+| `GCP_AWS_ROLE_ARN` | none | AWS role used for Google federation. |
+| `GCP_AWS_EXTERNAL_ID` | none | External ID for that role. |
+| `FIREWORKS_ACCOUNT_ID` | none | Fireworks account for fine-tunes. |
+
+## Needs a newer gateway image
+
+Not present in gateway images `2.34.2`, `2.35.0`, or `2.36.0`. First seen in `2.37.0`. On `2.34.2` (the chart `1.3.0` default image), these have no effect.
+
+| Variable | Note |
+| :--- | :--- |
+| `BIND_HOST` | — |
+| `PROMETHEUS_BEARER_TOKEN` *(sensitive)* | — |
+| `LLM_MAX_PAYLOAD_SIZE_IN_MB` | default 100 |
+| `MCP_MAX_PAYLOAD_SIZE_IN_MB` | default 100 |
+| `AGENTS_MAX_PAYLOAD_SIZE_IN_MB` | default 100 |
+| `INGEST_MAX_PAYLOAD_SIZE_IN_MB` | default 100 |
+| `UPLOADS_MAX_PAYLOAD_SIZE_IN_MB` | default 100 |
+
+## Version notes
+
+Variable names, defaults, and descriptions were audited against gateway image `2.34.2` and data service `1.10.3`. The **Reaches data service** column reflects a test `helm template` render of chart `1.3.0` with all gateway variables populated. Defaults marked *not confirmed* could not be confirmed from source.
