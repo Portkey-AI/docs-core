@@ -1,0 +1,58 @@
+---
+title: "Bitpont MCP server"
+description: "Connect to Bitpont over Streamable HTTP and read GMX market snapshots on Arbitrum without an upstream API key."
+---
+
+Use the [Bitpont MCP server](https://www.bitpont.com/help/ai-agents/connect-bitpont-mcp/) to look up market data from an agent. This example reads long and short open interest for GMX markets on Arbitrum. It requires no wallet or transaction approval.
+
+## Connect through the MCP Gateway
+
+1. Add `www.bitpont.com` to the [egress allowlist](/product/administration/egress-allowlist).
+2. In **MCP Registry**, select **Add Server** and enter the following settings.
+
+   | Field | Value |
+   | --- | --- |
+   | Name | Bitpont |
+   | Slug | `bitpont` |
+   | Server URL | `https://www.bitpont.com/api/v1/mcp` |
+   | Server Type | HTTP (Streamable HTTP) |
+   | Auth Type | None for public market reads |
+
+3. Select the workspace, test the connection, and save the server.
+4. Copy the workspace connection URL into the client as described in the [MCP Gateway quickstart](/product/mcp-gateway/quickstart). Keep gateway authentication enabled. **None** applies only to the upstream public read.
+
+## Read a GMX market snapshot
+
+Bitpont exposes a discovery tool and a dispatcher. The initial `tools/list` response includes `bitpont_discoverTools`. Use it to find the operation name before calling the dispatcher.
+
+1. Call `bitpont_discoverTools` with `{"q":"gmx.markets","limit":3}`.
+2. Call `bitpont_getToolSchema` with `{"name":"bitpont_read_gmx_markets"}`. The operation takes no required arguments.
+3. Send this `tools/call` request through the connected client.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "bitpont_callTool",
+    "arguments": {
+      "name": "bitpont_read_gmx_markets",
+      "arguments": {},
+      "response": { "responseMode": "raw" }
+    }
+  }
+}
+```
+
+Check `result.structuredContent.state` before using the data. For an `available` response, read `data.markets` from the same object. Each market includes its symbol, address, `longInterest`, and `shortInterest`. Keep the raw interest values as strings to preserve precision.
+
+Use `observedAt` to detect repeated observations. Public reads can share a cached response for up to 15 seconds. See [market data limits and caching](https://www.bitpont.com/developers/free-access/) before polling.
+
+<Note>
+  The dispatcher supports other operations too. For a read-only agent, restrict the inner operation name to `bitpont_read_gmx_markets` in the application before forwarding a call. Allowing the dispatcher alone does not enforce that restriction.
+</Note>
+
+import PrismaAirsCta from "/snippets/prisma-airs-cta.mdx";
+
+<PrismaAirsCta />
