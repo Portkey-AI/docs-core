@@ -1,0 +1,126 @@
+---
+title: "Signals"
+description: "Label every request with an answer you define, such as its topic, its client, or whether it has images. Use the answer to route requests and to filter logs and analytics in Prisma AIRS AI Gateway."
+---
+
+A signal is a fact about a request, worked out **before** the request is routed. Define a signal once in Prisma AIRS AI Gateway, then use its answer in three places:
+
+- **Routing.** Send each request to the model that fits it. Billing questions go to a cheap model, requests with images go to a vision model, Claude Code traffic goes to Sonnet.
+- **Logs.** Every request is stored with its signals. Filter and list requests by them.
+- **Analytics.** Group traffic by a signal to see how it splits across its answers.
+
+A signal is decided one of two ways:
+
+| | Rule | Model |
+|---|---|---|
+| **How it decides** | Matches a header, a request field or text against values you set | A model reads the request and answers your question |
+| **Cost** | None | One model call per request, billed by your provider |
+| **Added latency** | Negligible | The model call, up to the signal's timeout |
+| **Use for** | Facts the request already states: client, header, metadata, size, content type | Meaning the request doesn't state: topic, intent, sentiment, difficulty |
+
+<Note>
+Signals appears under **Policies & Profiles** when it's enabled for your tenant. If you don't see the tab, ask your administrator. Workspace admins and managers can create, edit and delete signals. Workspace members can view them.
+</Note>
+
+## How signals work
+
+```mermaid
+flowchart LR
+    Client[Your application] --> Signals[Signals are decided]
+    Signals --> Routing[Conditional routing]
+    Routing --> Input[Input guardrails]
+    Input --> Model[Provider]
+    Model --> Output[Output guardrails]
+    Output --> Response[Response]
+    Signals -. stored with the request .-> Logs[(Logs and analytics)]
+```
+
+1. A request arrives. The AI Gateway works out which signals apply to it: the workspace defaults plus any listed in the request's [config](/aigw/product/ai-gateway/configs#signals).
+2. Each signal is decided. Rule signals are answered immediately. Model signals call the signal's model.
+3. [Conditional routing](/aigw/product/ai-gateway/conditional-routing#routing-based-on-signals) runs and can read every answer.
+4. The answers are stored with the request in [Logs](/aigw/product/observability/logs#signals-in-logs).
+
+Signals run on **chat completions**, **messages** and **responses** requests with a JSON body. Other endpoints, such as embeddings, audio and files, skip them.
+
+<Info>
+Signals label requests. They never allow or block one. To block or modify a request or response, use [Guardrails](/aigw/product/guardrails).
+</Info>
+
+<Warning>
+A signal reflects what the request says about itself: its headers, metadata and text. A client can influence all of them, and a model can be steered by the text it reads. Use signals to route and to observe. Don't use them to enforce security or access control.
+</Warning>
+
+## The Signals page
+
+Go to **AI Security → AI Gateway → Policies & Profiles → Signals**.
+
+<Frame caption="The Signals tab. Numbers match the list below.">
+  <img src="/images/product/ai-gateway/signals/signals-list.svg" alt="Wireframe of the Signals tab listing four signals with their key, answer type, decision method, usage, and a Workspace Default switch" />
+</Frame>
+
+1. **Signals tab** in Policies & Profiles.
+2. **Default model.** The model that model signals use unless they pin their own. See [Default model](/aigw/product/policies/signals/create-a-signal#default-model).
+3. **Create Signal.**
+4. **Workspace Default.** Switch it on to run the signal on every request in the workspace.
+
+| Column | Shows |
+|---|---|
+| **Signal** | The name. |
+| **Key** | The identifier that routing rules and logs use. Select it to copy. |
+| **Answer** | The answer type: Choices, Yes / No or Score. |
+| **Decided By** | **Rule**, or **Model** with the model it uses. A signal on the default model shows **Default model**. |
+| **Used In** | **Workspace** if it's a workspace default, plus the number of configs that list it. |
+| **Workspace Default** | A switch. Needs permission to update the workspace. |
+
+Search by name and filter by **Decided by** and **Answer type** to narrow the list.
+
+## Quickstart
+
+This sets up a signal that labels each request by support topic, then routes billing questions to a cheaper model.
+
+<Steps>
+  <Step title="Choose a default model">
+    Model signals need a model to ask. On the Signals page, select **Default model** and pick a model from your [LLM Catalog](/aigw/product/catalogs/llms). Skip this step if you only use rule signals, or if every model signal pins its own model.
+  </Step>
+  <Step title="Create the signal">
+    Select **Create Signal**, choose the **Support topic** template, and finish the three steps. See [Create a signal](/aigw/product/policies/signals/create-a-signal).
+  </Step>
+  <Step title="Run it on requests">
+    Switch on **Workspace Default** to run the signal on every request in the workspace. Or add its key to a config. See [Apply signals to requests](/aigw/product/policies/signals/manage-signals#apply-signals-to-requests).
+  </Step>
+  <Step title="Route on it">
+    Add a condition on `signals.support_topic` to a conditional config. See [Routing based on signals](/aigw/product/ai-gateway/conditional-routing#routing-based-on-signals).
+  </Step>
+  <Step title="Check it">
+    Send a request and open it in **Logs**. The **Signals** section shows `support_topic` and its answer. See [Signals in logs](/aigw/product/observability/logs#signals-in-logs).
+  </Step>
+</Steps>
+
+## Where signals show up
+
+<CardGroup cols={2}>
+  <Card title="Create a signal" icon="plus" href="/aigw/product/policies/signals/create-a-signal">
+    The three-step flow, answer types and templates.
+  </Card>
+  <Card title="Rule signals" icon="filter" href="/aigw/product/policies/signals/rule-signals">
+    Rule fields, conditions and request facts.
+  </Card>
+  <Card title="Manage signals" icon="gear" href="/aigw/product/policies/signals/manage-signals">
+    Apply, edit, version and delete signals. Limits and troubleshooting.
+  </Card>
+  <Card title="Configs" icon="sliders" href="/aigw/product/ai-gateway/configs#signals">
+    Add signals to a config.
+  </Card>
+  <Card title="Conditional routing" icon="route" href="/aigw/product/ai-gateway/conditional-routing#routing-based-on-signals">
+    Route requests on a signal's answer.
+  </Card>
+  <Card title="Logs" icon="list" href="/aigw/product/observability/logs#signals-in-logs">
+    See and filter requests by signal.
+  </Card>
+  <Card title="Analytics" icon="chart-line" href="/aigw/product/observability/analytics#group-by-a-signal">
+    Group traffic by signal.
+  </Card>
+  <Card title="Filters" icon="magnifying-glass" href="/aigw/product/observability/filters">
+    Filter logs and analytics by signal.
+  </Card>
+</CardGroup>

@@ -1,0 +1,236 @@
+---
+title: "Enforcing Metadata End to End"
+description: "Make metadata mandatory on workspaces, API keys, and every request in the Prisma AIRS AI Gateway, then take user identity from your IdP. Includes a recommended schema and a safe observe-then-deny rollout."
+---
+
+Metadata tells you who sent a request, for which application and cost center, and how sensitive the data is. This cookbook makes it mandatory at every level, stops clients from skipping it, and recommends which keys and values to standardize on.
+
+<Note>
+This cookbook strings together features documented in [Enforcing Request Metadata](/aigw/product/administration/enforcing-request-metadata), [Enforcing Policies with Start Hooks](/aigw/product/administration/enforce-policies-with-start-hooks), and [JWT Authentication](/aigw/product/enterprise-offering/org-management/jwt). Refer to those pages for every option.
+</Note>
+
+## How the Pieces Fit
+
+The metadata schema and the start hook do different jobs. A complete rollout uses both.
+
+| Source | Set by | Enforced by | Client can change it |
+|--------|--------|-------------|----------------------|
+| Workspace metadata | Platform team | Workspace metadata schema | No |
+| API key metadata | Key owner | API key metadata schema | No |
+| `x-portkey-metadata` header | Application | Required Metadata Keys start hook | Yes |
+| JWT claims | Your IdP | Token signature | No |
+
+- The **metadata schema** validates metadata when someone creates a workspace or API key, or edits its metadata. It never inspects live requests.
+- A **start hook** with the **Required Metadata Keys** check runs on every request and rejects requests that arrive without the keys you require.
+- When the same key is set at more than one level, workspace metadata wins over API key metadata, which wins over request metadata (gateway 1.10.20 and later).
+- Values are strings of up to 128 characters. Only `_user` has built-in meaning: it drives per-user analytics.
+
+## Prerequisites
+
+- Organization owner or admin access to the AI Gateway in Strata Cloud Manager
+- A list of the workspaces and API keys in scope, with an owner for each
+- A way to update calling applications so they send the `x-portkey-metadata` header
+
+## 1. Agree on the Schema
+
+- Start from the [recommended keys](#recommended-keys-and-values) at the end of this page. Four to six required keys per level is enough for most organizations.
+- Put each key at one level. Organizational facts (business unit, cost center) belong on the workspace. Application facts (app ID, environment, data classification) belong on the API key. Runtime facts (end user, session) come in the request.
+- Fix the allowed values for every key that you report, route, or set limits on, and write them as lowercase strings. Use `prod` everywhere, not `prod` in one place and `Production` in another.
+- Decide what `_user` holds. An employee ID or other pseudonymous ID keeps email addresses out of logs.
+
+## 2. Require Metadata on Workspaces and API Keys
+
+Every schema needs `"type": "object"` at the top level and `"additionalProperties": true`, and every property must be `"type": "string"`. Use `required` for mandatory keys, `enum` to fix the allowed values, and `default` to fill in an empty field.
+
+<CodeGroup>
+```json Workspace schema
+{
+  "type": "object",
+  "required": ["business_unit", "cost_center", "data_owner"],
+  "properties": {
+    "business_unit": { "type": "string" },
+    "cost_center": { "type": "string" },
+    "data_owner": { "type": "string" },
+    "region": { "type": "string", "enum": ["us", "eu", "apac"] }
+  },
+  "additionalProperties": true
+}
+```
+
+```json API key schema
+{
+  "type": "object",
+  "required": ["app_id", "owner", "environment", "data_classification"],
+  "properties": {
+    "app_id": { "type": "string" },
+    "owner": { "type": "string" },
+    "environment": {
+      "type": "string",
+      "enum": ["dev", "test", "staging", "prod"]
+    },
+    "data_classification": {
+      "type": "string",
+      "enum": ["public", "internal", "confidential", "restricted"]
+    },
+    "compliance_scope": {
+      "type": "string",
+      "default": "none",
+      "enum": ["none", "pci", "hipaa", "gdpr", "sox"]
+    }
+  },
+  "additionalProperties": true
+}
+```
+</CodeGroup>
+
+<Steps>
+<Step title="Open Enforce Metadata">
+In Strata Cloud Manager, go to **AI Security > AI Gateway > Admin Settings > Organization Properties > Enforce Metadata**.
+
+<Frame>
+  <img src="/images/aigw/metadata-enforcement/enforce-metadata.png" alt="Organization Properties tab with Enforce Metadata selected, showing the API Key Metadata Schema and Workspace Metadata Schema rows with Add buttons" />
+</Frame>
+</Step>
+<Step title="Save both schemas">
+Click **Add** next to **Workspace Metadata Schema**, paste the workspace schema, and click **Save**. Do the same for **API Key Metadata Schema**. There is no separate switch: a saved schema is enforced.
+
+<Frame>
+  <img src="/images/aigw/metadata-enforcement/schema-editor.png" alt="Enforce Metadata section in edit mode with both schemas pasted into their editors, each with Cancel and Save buttons" />
+</Frame>
+</Step>
+<Step title="Add metadata to new API keys">
+When creating a key under **Security Keys**, fill in **Metadata** on the **Configure API Key Details** page with values that match the schema. A key that is missing a required key doesn't save.
+
+```json
+{"app_id": "hr-assistant", "owner": "hr-platform", "environment": "prod", "data_classification": "confidential"}
+```
+
+<Frame>
+  <img src="/images/aigw/metadata-enforcement/api-key-metadata.png" alt="Configure API Key Details form for a Service key with the Metadata field filled in with app_id, owner, environment, and data_classification" />
+</Frame>
+</Step>
+<Step title="Backfill existing workspaces and keys">
+Workspace metadata is set after creation, on the workspace's **General** settings in **Workspace Control**. Existing workspaces and keys aren't checked until someone edits their metadata, so go through them and add it. Workspace metadata must match the workspace schema, not the API key schema.
+
+```json
+{"business_unit": "hr", "cost_center": "cc-4120", "data_owner": "hr-platform", "region": "us"}
+```
+
+<Frame>
+  <img src="/images/aigw/metadata-enforcement/workspace-metadata.png" alt="Workspace Settings in Workspace Control with the Metadata field containing region, data_owner, cost_center, and business_unit" />
+</Frame>
+</Step>
+</Steps>
+
+Test the schema with a negative case: try to save a key or workspace with a required key missing. If it saves, the `required` array is missing or misspelled.
+
+## 3. Send Request Metadata from Applications
+
+Send runtime keys in the `x-portkey-metadata` header as a JSON string. Keys already set on the workspace or API key can be left out. For SDK clients, set the header once as a default header.
+
+<CodeGroup>
+```bash cURL
+curl https://<your-gateway-url>/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "x-portkey-api-key: $AIGW_API_KEY" \
+  -H 'x-portkey-metadata: {"_user":"e104233","session_id":"sess-9a8b7c","feature":"policy-qa"}' \
+  -d '{"model":"@your-provider/your-model","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+```python OpenAI SDK
+import json, os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://<your-gateway-url>/v1",
+    api_key=os.environ["AIGW_API_KEY"],
+    default_headers={
+        "x-portkey-metadata": json.dumps({"_user": user_id, "feature": "policy-qa"})
+    },
+)
+```
+</CodeGroup>
+
+## 4. Block Requests That Arrive Without Metadata
+
+An organization-level start hook runs on every request in every workspace, whatever config the request uses.
+
+<Steps>
+<Step title="Add the start hook">
+Go to **Admin Settings > Organization Guardrails** and click **Add** under **Start Hooks**. The **Add Start Hook Guardrail** dialog lists only checks that can run as start hooks.
+</Step>
+<Step title="Configure Required Metadata Keys">
+On the **Checks & Profiles** tab, add **Required Metadata Keys** and click **Edit**. Set **Metadata Keys** to the runtime keys every call must carry, such as `_user` and `session_id`. Set **Operator** to `all`, and turn on **Fail if the check errors**.
+
+<Frame>
+  <img src="/images/aigw/metadata-enforcement/org-start-hook.png" alt="Add Start Hook Guardrail dialog with Required Metadata Keys mapped: Metadata Keys _user and session_id, Operator all, Fail if the check errors Enabled" />
+</Frame>
+
+<Warning>
+Without **Fail if the check errors**, a check that errors lets the request through. See [Handling Check Errors](/aigw/product/guardrails/start-hooks#handling-check-errors).
+</Warning>
+</Step>
+<Step title="Observe first">
+On the **Action Mapping** tab, leave **Deny on Failure** off and click **Apply Guardrail**. Failures are recorded in the request logs and nothing is blocked. Watch **Observability > Logs** for a day or two and fix the applications that fail the check.
+</Step>
+<Step title="Turn on Deny on Failure">
+Edit the start hook guardrail. On **Action Mapping**, turn on **Deny on Failure** and enter a **Custom error message** (up to 512 characters) that tells developers what to send. The message field appears only after **Deny on Failure** is on. Requests missing a required key now return [`446`](/aigw/product/guardrails/start-hooks#hard-deny-446) and never reach the model. For clients that can't handle a non-2xx response, turn on **Soft deny** to return `200` with the error message instead.
+</Step>
+</Steps>
+
+<Note>
+- To enforce in a single workspace instead, attach a workspace guardrail under **Workspace Guardrails > Start Hook Guardrail**. See [Enforce at the Workspace Level](/aigw/product/administration/enforce-policies-with-start-hooks#enforce-at-the-workspace-level). Don't select **Required Metadata Key-Value Pairs**: it appears in the workspace guardrail list but can't run as a start hook.
+- A start hook defined in a config runs only for requests that use that config. Pin the config to the key with [a default config](/aigw/product/administration/enforce-default-config), or use the organization start hook.
+- Keep [saved-only mode](/aigw/product/administration/enforce-saved-only-config) on so clients can't pass their own provider or config inline.
+</Note>
+
+## 5. Take User Identity from Your IdP
+
+Clients can put any value in `_user`. With [JWT authentication](/aigw/product/enterprise-offering/org-management/jwt), the gateway attributes each request to the user in a token signed by your identity provider, so applications don't need to send `_user`.
+
+To carry more IdP attributes, such as department, into metadata, add a JWT check with **Extract Claims** to the start hook. Verified claims overwrite any value the client sent under the same name. Claims aren't copied into metadata unless you configure this. See [Require a Valid JWT and Take Identity from It](/aigw/product/administration/enforce-policies-with-start-hooks#require-a-valid-jwt-and-take-identity-from-it).
+
+## 6. Put the Metadata to Work
+
+- **Analytics and logs**: group Analytics by any metadata key, such as `cost_center` or `app_id`, and filter logs by any key. This is the monthly chargeback view.
+- **Conditional routing**: send sensitive traffic to approved models only. Conditions read `metadata.<key>`, and a missing key evaluates as false, so always define a default target. See [Conditional Routing](/aigw/product/ai-gateway/conditional-routing).
+
+```json
+{
+  "strategy": {
+    "mode": "conditional",
+    "conditions": [
+      {
+        "query": { "metadata.data_classification": { "$in": ["confidential", "restricted"] } },
+        "then": "private-models"
+      }
+    ],
+    "default": "general-models"
+  },
+  "targets": [
+    { "name": "private-models", "provider": "@approved-private-provider" },
+    { "name": "general-models", "provider": "@general-provider" }
+  ]
+}
+```
+
+- **Budgets and rate limits**: for a cap per user or team inside a workspace, create a policy that matches on and groups by `metadata.*` keys. Budget policies are available on self-hosted deployments with gateway 1.17.0 or later. See [Budget Policies](/aigw/product/enterprise-offering/budget-policies).
+
+## Recommended Keys and Values
+
+| Key | Level | Rule | Allowed values or format | Used for |
+|-----|-------|------|--------------------------|----------|
+| `business_unit` | Workspace | Required | Fixed list, such as `finance`, `hr` | Reporting, chargeback |
+| `cost_center` | Workspace | Required | Finance code, such as `cc-4120` | Chargeback |
+| `data_owner` | Workspace | Required | Team or distribution list, not a person | Incident contact |
+| `region` | Workspace | Enum | `us`, `eu`, `apac` | Data residency routing |
+| `app_id` | API key | Required | Inventory ID, such as `hr-assistant` | Per-app analytics, limits |
+| `owner` | API key | Required | Owning team handle | Key rotation, incidents |
+| `environment` | API key | Enum | `dev`, `test`, `staging`, `prod` | Filtering, routing, limits |
+| `data_classification` | API key | Enum | `public`, `internal`, `confidential`, `restricted` | Model routing, audit |
+| `compliance_scope` | API key | Enum, default | `none`, `pci`, `hipaa`, `gdpr`, `sox` | Audit evidence, routing |
+| `_user` | Request | Start hook | Employee or pseudonymous ID; from the JWT if used | Per-user analytics, limits |
+| `session_id` | Request | Start hook | One ID per chat or agent run | Tracing agent runs |
+| `agent_id` | Request | Optional | Stable name per agent, such as `claims-agent` | Agent audit |
+| `feature` | Request | Optional | Feature or workflow name | Usage analysis |
+| `request_id` | Request | Optional | Your own correlation ID | Joining to app logs |

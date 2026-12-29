@@ -173,6 +173,30 @@ flowchart LR
   - Memory: 2-4GB per gateway instance
   - Storage: Dependent on logging configuration
 
+### Request Size Limits
+
+The gateway rejects a request body larger than its limit with a `413` error. The limit applies to every request, whatever its content type, method, or transfer encoding, including chunked uploads. The default is 100 MB for every route group. To change it, set a limit in MB for the route group:
+
+| Variable | Applies to | Default |
+|:---------|:-----------|:--------|
+| `LLM_MAX_PAYLOAD_SIZE_IN_MB` | `/v1/*` routes not listed below, such as chat completions, messages, responses, and embeddings | 100 MB |
+| `AGENTS_MAX_PAYLOAD_SIZE_IN_MB` | `/v1/agent/*` | 100 MB |
+| `INGEST_MAX_PAYLOAD_SIZE_IN_MB` | `/v1/logs` and `/v1/otel/*` | 100 MB |
+| `UPLOADS_MAX_PAYLOAD_SIZE_IN_MB` | `/v1/files` (except `POST /v1/files`), `/v1/batches`, `/v1/audio`, `/v1/uploads`, `/v1/images/edits`, and `/v1/vector_stores/{id}/files` | 100 MB |
+| `MCP_MAX_PAYLOAD_SIZE_IN_MB` | MCP Gateway (`MCP_PORT`) | 100 MB |
+
+```bash
+# Example: raise the LLM and upload limits
+LLM_MAX_PAYLOAD_SIZE_IN_MB=200
+UPLOADS_MAX_PAYLOAD_SIZE_IN_MB=500
+```
+
+- **Shared fallback**: when `MAX_JSON_PAYLOAD_SIZE_IN_MB` is set, every group except uploads uses it unless its own variable is set. The uploads limit ignores it, so a cap on JSON bodies doesn't also cap file uploads.
+- **File uploads**: `POST /v1/files` has no gateway limit. The body is streamed to the provider, which applies its own limit.
+- **Values**: use a positive number. An empty or invalid value is ignored, and the fallback or default applies.
+- **Changes**: limits are read at startup, so restart the gateway after changing them.
+- **Malformed JSON**: a JSON body that can't be parsed, for example one cut short because `Content-Length` doesn't match the body sent, gets a `400` error.
+
 ## Data Security & Encryption
 
 <Tabs>
