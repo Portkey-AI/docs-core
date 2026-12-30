@@ -1,0 +1,79 @@
+---
+title: "LangWatch"
+description: "Trace LLM calls routed through Portkey's AI gateway in LangWatch with OpenTelemetry"
+---
+
+[LangWatch](https://langwatch.ai/) is an open-source platform to trace, evaluate and test LLM apps and agents. It accepts OpenTelemetry traces over HTTP. You can use LangWatch Cloud or [self-host it](https://langwatch.ai/docs/self-hosting/overview).
+
+This integration sends each request to your LLM provider through Portkey, and a trace of the same request to LangWatch. The span has the model, the messages and the token counts.
+
+## Quick Start Integration
+
+Portkey provides an OpenAI-compatible API, so you can use the OpenTelemetry instrumentation for the OpenAI client.
+
+### Installation
+
+```bash
+pip install portkey-ai openai opentelemetry-instrumentation-openai opentelemetry-exporter-otlp-proto-http
+```
+
+### Basic Setup
+
+Set `PORTKEY_API_KEY` to your Portkey API key and `LANGWATCH_API_KEY` to the API key of your [LangWatch project](https://app.langwatch.ai).
+
+```python
+import os
+
+from openai import OpenAI
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.openai import OpenAIInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from portkey_ai import PORTKEY_GATEWAY_URL, createHeaders
+
+# Send traces to LangWatch
+provider = TracerProvider()
+provider.add_span_processor(
+    BatchSpanProcessor(
+        OTLPSpanExporter(
+            endpoint="https://app.langwatch.ai/api/otel/v1/traces",
+            headers={"Authorization": f"Bearer {os.environ['LANGWATCH_API_KEY']}"},
+        )
+    )
+)
+trace.set_tracer_provider(provider)
+OpenAIInstrumentor().instrument()
+
+# Send requests through Portkey
+client = OpenAI(
+    api_key=os.environ["PORTKEY_API_KEY"],
+    base_url=PORTKEY_GATEWAY_URL,
+    default_headers=createHeaders(
+        api_key=os.environ["PORTKEY_API_KEY"],
+        # config="YOUR_CONFIG_ID",  # Optional: Use saved configs
+    ),
+)
+
+response = client.chat.completions.create(
+    model="@openai/gpt-4o-mini",
+    messages=[{"role": "user", "content": "Hello, world!"}],
+)
+print(response.choices[0].message.content)
+
+provider.shutdown()
+```
+
+<Note>
+LangWatch accepts OTLP over HTTP only. Use the `proto.http` exporter and not the gRPC one. If you self-host LangWatch, replace `https://app.langwatch.ai` with the address of your instance.
+</Note>
+
+## See Your Traces
+
+Open your project in LangWatch to see the request as a trace. The same request is in your Portkey logs, with the details of the gateway such as caching, fallbacks and retries.
+
+## Resources
+
+- [LangWatch OpenTelemetry guide](https://langwatch.ai/docs/integration/opentelemetry/guide)
+- [LangWatch on GitHub](https://github.com/langwatch/langwatch)
+- [OpenTelemetry Python SDK with Portkey](/integrations/tracing-providers/opentelemetry-python-sdk)
